@@ -357,6 +357,73 @@ export const ProgressLineByRowCanvas: Story = {
   render: PaletteFromTokens.render,
 };
 
+// A dense chart of styled edges, the shape a task list draws: one blocker
+// with many blocked tasks, several blockers whose bars end on nearby days, a
+// delayed edge, an edge from a folded group row, and the today line with the
+// progress line drawn by row over them.
+const denseTasks: GanttTask[] = [
+  { id: 'd0', title: 'Infra', progress_pct: 50, start: '2026-06-01', end: '2026-06-09' },
+  { id: 'd1', title: 'Schema', progress_pct: 100, start: '2026-06-01', end: '2026-06-05' },
+  { id: 'd2', title: 'Auth', progress_pct: 40, start: '2026-06-01', end: '2026-06-03' },
+  { id: 'd3', title: 'API A', progress_pct: 30, start: '2026-06-03', end: '2026-06-12' },
+  { id: 'd4', title: 'API B', progress_pct: 20, start: '2026-06-03', end: '2026-06-13' },
+  { id: 'd5', title: 'API C', progress_pct: 10, start: '2026-06-03', end: '2026-06-14' },
+  { id: 'd6', title: 'Client', progress_pct: 0, start: '2026-06-06', end: '2026-06-09' },
+  { id: 'd7', title: 'Docs', progress_pct: 0, start: '2026-06-06', end: '2026-06-10' },
+  { id: 'd8', title: 'Release', progress_pct: 0, start: '2026-06-14', end: '2026-06-16' },
+  { id: 'd9', title: 'QA 1', progress_pct: 0, start: '2026-06-10', end: '2026-06-12' },
+  { id: 'd10', title: 'QA 2', progress_pct: 0, start: '2026-06-10', end: '2026-06-12' },
+  { id: 'd11', title: 'QA 3', progress_pct: 0, start: '2026-06-10', end: '2026-06-12' },
+];
+const denseDeps: GanttDep[] = [
+  // one blocker, many blocked
+  { blocker_task_id: 'd1', blocked_task_id: 'd3', state: 'done' },
+  { blocker_task_id: 'd1', blocked_task_id: 'd4', state: 'done' },
+  { blocker_task_id: 'd1', blocked_task_id: 'd5', state: 'done' },
+  { blocker_task_id: 'd1', blocked_task_id: 'd6', state: 'done' },
+  { blocker_task_id: 'd1', blocked_task_id: 'd7', state: 'done' },
+  // a delayed edge: the blocked task has started, the blocker is not done
+  { blocker_task_id: 'd2', blocked_task_id: 'd3', state: 'delayed', note: 'Auth 待ち' },
+  // blockers ending on nearby days, all into one task
+  { blocker_task_id: 'd3', blocked_task_id: 'd8', state: 'normal' },
+  { blocker_task_id: 'd4', blocked_task_id: 'd8', state: 'normal' },
+  { blocker_task_id: 'd5', blocked_task_id: 'd8', state: 'normal' },
+  // one blocker into a run of rows below it
+  { blocker_task_id: 'd6', blocked_task_id: 'd9', state: 'normal' },
+  { blocker_task_id: 'd6', blocked_task_id: 'd10', state: 'normal' },
+  { blocker_task_id: 'd6', blocked_task_id: 'd11', state: 'normal' },
+  // a blocker ending on the same day as Client (6/9), its trunk over the same rows
+  { blocker_task_id: 'd0', blocked_task_id: 'd8', state: 'normal' },
+  // from a folded group row (row 0) into tasks far below
+  { blocker_task_id: 'x', blocked_task_id: 'd7', state: 'normal', blocker_at: { row: 0, day: '2026-06-01' } },
+  { blocker_task_id: 'y', blocked_task_id: 'd9', state: 'normal', blocker_at: { row: 0, day: '2026-06-01' } },
+];
+const denseRows = [
+  { kind: 'group' as const },
+  ...denseTasks.map((t) => ({ kind: 'task' as const, task_id: t.id })),
+];
+
+export const DenseDependencies: Story = {
+  args: {
+    ...vrtArgs,
+    tasks: denseTasks,
+    deps: denseDeps,
+    rows: denseRows,
+    today: '2026-06-08',
+    progressLine: 'by_row',
+    scale: 'day',
+    pxPerDay: 32,
+    headerHeight: 48,
+    legend: 'hidden',
+  },
+  render: Default.render,
+};
+
+export const DenseDependenciesCanvas: Story = {
+  args: { ...DenseDependencies.args, backend: 'canvas' },
+  render: Default.render,
+};
+
 export const MonthScale: Story = {
   args: { ...vrtArgs, tasks, deps, today: '2026-06-06', scale: 'month', pxPerDay: 8 },
   render: Default.render,
