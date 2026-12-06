@@ -1,9 +1,12 @@
 //! 課題の行が渡す色で棒を塗る描き方と断り方。
 //! 設計書 docs/design/row-bar-color.md の 3 と 4 にあたる。
 
+use chrono::NaiveDate;
 use koyori_arc_core::{
-    render_canvas_commands, render_svg, render_svg_error, render_with_rows, ChartOptions, GanttRow,
-    GanttTask, RowColorPercent, RowColorProgress, TaskRow, CODE_PARSE_ERROR,
+    build_display_list_with_rows, render_canvas_commands, render_svg, render_svg_error,
+    render_with_rows, BackendOutput, BarState, ChartOptions, ColorId, GanttGraph, GanttRow,
+    GanttTask, NativeBackend, NativeDrawOp, RenderBackend, RowColorPercent, RowColorProgress,
+    TaskRow, CODE_PARSE_ERROR,
 };
 
 const TASKS: &str = r#"[{"id":"a","title":"A","progress_pct":50,"start":"2026-11-02","end":"2026-11-06"},{"id":"b","title":"B","progress_pct":0,"start":"2026-11-05","end":"2026-11-10"}]"#;
@@ -455,4 +458,112 @@ fn a_point_and_a_milestone_take_the_colour_inside_an_outline() {
         m.contains(r##"fill="#ffff00" stroke="#6b7280" stroke-width="1"/>"##),
         "{m}"
     );
+}
+
+/// Every colour number a native op refers to.
+fn native_op_tags(op: &NativeDrawOp) -> Vec<u16> {
+    match op {
+        NativeDrawOp::FillRect { color_id, .. }
+        | NativeDrawOp::FillRectAlpha { color_id, .. }
+        | NativeDrawOp::StrokePath { color_id, .. }
+        | NativeDrawOp::StrokePolyline { color_id, .. }
+        | NativeDrawOp::FillPolygon { color_id, .. }
+        | NativeDrawOp::DrawText { color_id, .. } => vec![*color_id],
+        NativeDrawOp::DrawHaloText {
+            color_id,
+            halo_color_id,
+            ..
+        } => vec![*color_id, *halo_color_id],
+        NativeDrawOp::GroupStart { .. } | NativeDrawOp::GroupEnd => vec![],
+    }
+}
+
+#[test]
+fn every_native_colour_number_is_in_the_palette_refs_with_its_colour() {
+    let tasks: Vec<GanttTask> = serde_json::from_str(
+        r#"[{"id":"a","title":"A","progress_pct":50,"start":"2026-11-02","end":"2026-11-06"},
+            {"id":"b","title":"B","progress_pct":60,"start":"2026-11-05","end":"2026-11-10"},
+            {"id":"c","title":"C","progress_pct":10,"start":"2026-11-03","end":"2026-11-09"},
+            {"id":"d","title":"D","progress_pct":0,"start":"2026-11-04","end":"2026-11-08"}]"#,
+    )
+    .unwrap();
+    // Two row colours, one used twice; a state whose colours fall back to
+    // others (`WarnStroke`, `DoneStroke`), and a halo over a coloured bar.
+    let row = |id: &str, color: Option<&str>, state: Option<BarState>| {
+        GanttRow::Task(TaskRow {
+            color: color.map(str::to_string),
+            state,
+            ..TaskRow::new(id)
+        })
+    };
+    let rows = vec![
+        row("a", Some("#123456"), Some(BarState::Warn)),
+        row("b", Some("#abcdef"), Some(BarState::Done)),
+        row("c", Some("#123456"), None),
+        row("d", None, Some(BarState::Normal)),
+    ];
+    let graph = GanttGraph {
+        tasks: tasks.clone(),
+        deps: vec![],
+    };
+    let epoch = NaiveDate::from_ymd_opt(2026, 11, 2).unwrap();
+    for progress in [RowColorProgress::Shade, RowColorProgress::Line] {
+        let options = ChartOptions {
+            row_color_progress: progress,
+            ..Default::default()
+        };
+        let list = build_display_list_with_rows(&graph, Some(&rows), epoch, &options);
+        let BackendOutput::NativeDrawList(native) = NativeBackend.render(&list) else {
+            panic!("native backend returns a native draw list");
+        };
+        let refs: std::collections::HashMap<u16, &str> = native
+            .palette_refs
+            .iter()
+            .map(|(tag, color)| (*tag, color.as_str()))
+            .collect();
+        assert_eq!(
+            refs.len(),
+            native.palette_refs.len(),
+            "one entry per number"
+        );
+        let tags: Vec<u16> = native
+            .ops
+            .iter()
+            .flat_map(native_op_tags)
+            .filter(|t| *t != 255)
+            .collect();
+        for tag in &tags {
+            let id = ColorId::from_tag(*tag).unwrap_or_else(|| panic!("no id carries {tag}"));
+            assert_eq!(id.tag(), *tag);
+            let expected = list.palette.get(id).expect("an op's colour resolves");
+            assert_eq!(
+                refs.get(tag).copied(),
+                Some(expected),
+                "colour number {tag}"
+            );
+        }
+        // The two row colours are the numbers 256 and 257, with the colours given.
+        assert_eq!(refs.get(&256).copied(), Some("#123456"));
+        assert_eq!(refs.get(&257).copied(), Some("#abcdef"));
+        assert!(tags.contains(&256) && tags.contains(&257));
+        // A colour that only falls back is listed under its own number.
+        let warn = ColorId::WarnStroke.tag();
+        assert!(tags.contains(&warn));
+        assert_eq!(
+            refs.get(&warn).copied(),
+            list.palette.get(ColorId::WarnStroke)
+        );
+    }
+}
+
+#[test]
+fn a_colour_number_names_one_id() {
+    for tag in 0..=28u16 {
+        let id = ColorId::from_tag(tag).expect("named ids fill 0 through 28");
+        assert_eq!(id.tag(), tag);
+    }
+    assert_eq!(ColorId::from_tag(29), None);
+    assert_eq!(ColorId::from_tag(255), None);
+    assert_eq!(ColorId::from_tag(256), Some(ColorId::Row(0)));
+    assert_eq!(ColorId::from_tag(300), Some(ColorId::Row(44)));
 }

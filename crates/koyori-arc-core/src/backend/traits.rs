@@ -16,6 +16,8 @@ pub struct NativeDrawList {
     pub viewport_width: f64,
     pub viewport_height: f64,
     pub ops: Vec<NativeDrawOp>,
+    /// The colour of each number an op's `color_id` carries (`ColorId::tag`),
+    /// in order of the number. A number with no colour (255) is left out.
     pub palette_refs: Vec<(u16, String)>,
 }
 

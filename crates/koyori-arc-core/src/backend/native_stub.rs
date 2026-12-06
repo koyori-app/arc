@@ -26,13 +26,7 @@ pub fn build_native_draw_list(list: &DisplayList) -> NativeDrawList {
         }
     }
 
-    let palette_refs: Vec<(u16, String)> = list
-        .palette
-        .colors
-        .iter()
-        .enumerate()
-        .map(|(i, (_, hex))| (i as u16, hex.clone()))
-        .collect();
+    let palette_refs = palette_refs(&list.palette, &ops);
 
     NativeDrawList {
         viewport_width: list.viewport.width,
@@ -159,5 +153,44 @@ fn collect_native_ops(prim: &Primitive, palette: &Palette, ops: &mut Vec<NativeD
             }
             ops.push(NativeDrawOp::GroupEnd);
         }
+    }
+}
+
+/// The colours the ops refer to, by the same number their `color_id` carries
+/// (`ColorId::tag`): every palette entry, and the colour an op refers to that
+/// the palette has no entry for, through its fallback (`Palette::get`). In
+/// order of the number. 255, the text with no colour of its own, has none.
+fn palette_refs(palette: &Palette, ops: &[NativeDrawOp]) -> Vec<(u16, String)> {
+    let mut refs: std::collections::BTreeMap<u16, String> = palette
+        .colors
+        .iter()
+        .map(|(id, color)| (id.tag(), color.clone()))
+        .collect();
+    for tag in ops.iter().flat_map(op_color_tags) {
+        if refs.contains_key(&tag) {
+            continue;
+        }
+        if let Some(color) = ColorId::from_tag(tag).and_then(|id| palette.get(id)) {
+            refs.insert(tag, color.to_string());
+        }
+    }
+    refs.into_iter().collect()
+}
+
+/// The colour numbers one op refers to.
+fn op_color_tags(op: &NativeDrawOp) -> Vec<u16> {
+    match op {
+        NativeDrawOp::FillRect { color_id, .. }
+        | NativeDrawOp::FillRectAlpha { color_id, .. }
+        | NativeDrawOp::StrokePath { color_id, .. }
+        | NativeDrawOp::StrokePolyline { color_id, .. }
+        | NativeDrawOp::FillPolygon { color_id, .. }
+        | NativeDrawOp::DrawText { color_id, .. } => vec![*color_id],
+        NativeDrawOp::DrawHaloText {
+            color_id,
+            halo_color_id,
+            ..
+        } => vec![*color_id, *halo_color_id],
+        NativeDrawOp::GroupStart { .. } | NativeDrawOp::GroupEnd => vec![],
     }
 }

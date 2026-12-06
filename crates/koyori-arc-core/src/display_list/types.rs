@@ -120,6 +120,46 @@ impl ColorId {
         }
     }
 
+    /// The id whose `tag` is `tag`, or `None` for a number no id carries
+    /// (255, the text with no colour of its own, among them).
+    pub fn from_tag(tag: u16) -> Option<ColorId> {
+        const NAMED: [ColorId; 29] = [
+            ColorId::BarBg,
+            ColorId::TierLow,
+            ColorId::TierMid,
+            ColorId::TierHigh,
+            ColorId::TierDone,
+            ColorId::Dep,
+            ColorId::Progress,
+            ColorId::Grid,
+            ColorId::Today,
+            ColorId::HeaderBg,
+            ColorId::GridLabel,
+            ColorId::ProgressTextOnFg,
+            ColorId::ProgressTextOnBg,
+            ColorId::GroupRow,
+            ColorId::Weekend,
+            ColorId::BarStroke,
+            ColorId::DoneBg,
+            ColorId::DoneStroke,
+            ColorId::WarnBg,
+            ColorId::WarnStroke,
+            ColorId::HardDeadline,
+            ColorId::Note,
+            ColorId::NoteBg,
+            ColorId::ProgressLine,
+            ColorId::DayNumber,
+            ColorId::DepDone,
+            ColorId::DepDelayed,
+            ColorId::ColoredBarText,
+            ColorId::ColoredBarHalo,
+        ];
+        match tag {
+            t if t >= ROW_COLOR_TAG_BASE => Some(ColorId::Row(t - ROW_COLOR_TAG_BASE)),
+            t => NAMED.get(t as usize).copied(),
+        }
+    }
+
     /// The colour drawn for an id the palette has no entry for. Ids added after
     /// the standard palette was pinned are left out of it, so a chart that
     /// does not use them comes out as it did; each falls back to an id that is
