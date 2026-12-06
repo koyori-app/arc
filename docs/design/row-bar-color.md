@@ -188,7 +188,7 @@ arc は描く時に対比を測らない。
 - `ColorId::Row(n)` は `palette` の鍵にならない。`palette` の鍵は名の字から読むので、`"Row"` は知らぬ名として断られる。
 - 色の数は行の数（`MAX_ROWS`、20,000）を超えないので `u16` に収まる。native の口で行がそれより多い時は、収まらぬ色を無いものとして描く。
 - 薄い地と縁取りの字は、図形に欄を足さず、種（semantic）を足して表す。不透明度（`ROW_COLOR_REST_OPACITY`）と縁取りの色（`ColoredBarHalo`）と幅（`ROW_COLOR_HALO_PX`）は種から決まる。
-  - 足した種（`ColorId::ColoredBarText`、`ColoredBarHalo`、`Row`、`RectSemantic::RowProgressTrack`、`RowProgress`、`ColoredBarRest`、`TextSemantic::ColoredBarPercent`、`DrawOp::FillRectAlpha`、`DrawHaloText`）は、どれも enum の末に置く。前の種の位置が変わらず、固定値の IR（`*.ir.json`）も bincode の往復も今までどおり通る。
+  - 足した種（`ColorId::ColoredBarText`、`ColoredBarHalo`、`Row`、`RectSemantic::RowProgressTrack`、`RowProgress`、`ColoredBarRest`、`TextSemantic::ColoredBarPercent`、`PolygonSemantic::ColoredMilestone`、`DrawOp::FillRectAlpha`、`DrawHaloText`、`FillStrokePolygon`）は、どれも enum の末に置く。前の種の位置が変わらず、固定値の IR（`*.ir.json`）も bincode の往復も今までどおり通る。
   - 欄を足して `None` の時に書き出さぬ形は、bincode のように欄の有無を書かぬ直列化で読み戻せない。
 
 図形に色の値を直に持たせる形（`fill_css: Option<String>` など）は採らない。
@@ -203,8 +203,9 @@ arc は描く時に対比を測らない。
 - SVG: 今までどおり `Palette::resolve` で値を引いて書く。`var(--name)` はそのまま書き、ブラウザが解く。薄い地は class `bar-bg` に `fill-opacity`、縁取りの字は `stroke`、`stroke-width`、`stroke-linejoin="round"`、`paint-order="stroke"` で描く。線の溝と線の class は `row-progress-track` と `row-progress`。
 - canvas: 色の番号の型を `u8` から `u16` に広げる。`Row(n)` の番号は `256 + n`。255 は今までどおり色無しである。JSON の数は変わらぬので、固定値の command buffer も変わらない。
   - 薄い地は `FillRectAlpha`（`FillRect` に `alpha`）、縁取りの字は `DrawHaloText`（`DrawText` に `halo_color_id` と `halo_width`）。今までの op は変えない。
+  - 色を持つ行の菱形は `FillStrokePolygon`（`FillPolygon` に `stroke_color_id` と `stroke_width`）。SVG と同じく、`state` の色の縁を塗りの上に引く。色を持たぬ菱形と厳守の期限の菱形は今までどおり `FillPolygon` で、縁を持たない。
   - arc-vue の `replayCommands` は 256 以上の番号を、色の表の `{"Row": n}` の鍵から引く。`var(--name)` は `palette` と同じく canvas の要素の computed style から読む（`design/palette-opt-in` の 4.2）。
-  - `FillRectAlpha` は `globalAlpha` を掛けて塗り、元に戻す。`DrawHaloText` は `strokeText` の後に `fillText` で描く。
+  - `FillRectAlpha` は `globalAlpha` を掛けて塗り、元に戻す。`DrawHaloText` は `strokeText` の後に `fillText` で描く。`FillStrokePolygon` は `fill` の後に `stroke` で描く。
   - `GanttChart` は、`palette` か行の `color` に `var()` を含み canvas で描いている時に、表示の切り替えを見張って描き直す（同 4.2 の見張りの条件に行の色を足す）。
 - native: canvas と同じ番号と欄を持たせる。`palette_refs` の番号も `u16` に広げる。
 
@@ -225,9 +226,9 @@ arc は描く時に対比を測らない。
   - 同じ色の行は色の表の一つを共にする。
   - `color: null` は無いのと同じ。二つの選びは `color` を持つ行が無ければ図を変えない。
   - 渡せる色の形の全てを通し、危うい値（`"`、`>`、`javascript:`、`url(`、色の名、101 字）を断る。`palette` の鍵の `"Row"` を断る。native の口の危うい値は出力に届かない。
-  - 点の形と期間の無い課題の菱形。
+  - 点の形と期間の無い課題の菱形。色を持つ菱形の縁の色と幅が、SVG、canvas、native で一致する。
 - arc-vue
-  - `replayCommands` の 256 以上の番号、`FillRectAlpha`、`DrawHaloText`、`var()` の読み解き。
+  - `replayCommands` の 256 以上の番号、`FillRectAlpha`、`DrawHaloText`、`FillStrokePolygon`、`var()` の読み解き。
   - 本物の wasm で SVG と canvas の色の表を突き合わせる。
   - 見張り: 行の色の `var()` で描き直す。
 - 読める確かめ: 薄い色（`#ffffff`、`#ffff00`）と濃い色（`#1e3a8a`）の棒を、進みの出し方二つと割合の字の出し方二つで撮り、縁と地、字と縁取りの WCAG の比を測る。

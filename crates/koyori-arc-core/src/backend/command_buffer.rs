@@ -84,4 +84,14 @@ pub enum DrawOp {
         halo_color_id: u16,
         halo_width: f64,
     },
+    /// `FillPolygon` with an outline of `stroke_color_id`, `stroke_width` wide,
+    /// stroked after the fill: the diamond of a task whose row gives a colour.
+    /// Added last, so the ops before it keep their place in every serialised
+    /// form.
+    FillStrokePolygon {
+        points: Vec<(f64, f64)>,
+        color_id: u16,
+        stroke_color_id: u16,
+        stroke_width: f64,
+    },
 }

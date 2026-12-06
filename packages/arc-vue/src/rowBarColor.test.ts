@@ -203,3 +203,93 @@ describe('the row colour choices', () => {
     ).toEqual({ row_color_progress: 'line', row_color_percent: 'hidden' });
   });
 });
+
+describe('the outline of a coloured milestone on the canvas', () => {
+  const diamond: [number, number][] = [
+    [10, 2],
+    [16, 8],
+    [10, 14],
+    [4, 8],
+  ];
+
+  it('strokes the outline over the fill of FillStrokePolygon', () => {
+    const { ctx, calls } = recordingContext();
+    replayCommands(
+      ctx,
+      buffer(
+        [
+          {
+            FillStrokePolygon: {
+              points: diamond,
+              color_id: 256,
+              stroke_color_id: 15,
+              stroke_width: 1,
+            },
+          },
+        ],
+        [...standard, ['BarStroke', '#6b7280'], [{ Row: 0 }, '#ffffff']],
+      ),
+    );
+    const drawn = calls.filter((c) => c.op === 'fill' || c.op === 'stroke');
+    expect(drawn.map((c) => c.op)).toEqual(['fill', 'stroke']);
+    expect(drawn[0].fillStyle).toBe('#ffffff');
+    expect(drawn[1].strokeStyle).toBe('#6b7280');
+    expect(drawn[1].lineWidth).toBe(1);
+    expect(calls.filter((c) => c.op === 'setLineDash').at(-1)?.args).toEqual([[]]);
+  });
+
+  it('strokes in the colour a missing palette entry falls back to', () => {
+    const { ctx, calls } = recordingContext();
+    replayCommands(
+      ctx,
+      buffer(
+        [
+          {
+            FillStrokePolygon: {
+              points: diamond,
+              color_id: 256,
+              stroke_color_id: 19,
+              stroke_width: 1,
+            },
+          },
+        ],
+        [...standard, ['Progress', '#ef4444'], [{ Row: 0 }, '#ffffff']],
+      ),
+    );
+    // `WarnStroke` (19) falls back to `Progress`.
+    expect(calls.find((c) => c.op === 'stroke')?.strokeStyle).toBe('#ef4444');
+  });
+
+  it('leaves FillPolygon unstroked', () => {
+    const { ctx, calls } = recordingContext();
+    replayCommands(
+      ctx,
+      buffer([{ FillPolygon: { points: diamond, color_id: 0 } }], standard),
+    );
+    expect(calls.some((c) => c.op === 'fill')).toBe(true);
+    expect(calls.some((c) => c.op === 'stroke')).toBe(false);
+  });
+
+  it('counts FillStrokePolygon in the task hit region', () => {
+    const { ctx } = recordingContext();
+    const { hitRegions } = replayCommands(
+      ctx,
+      buffer(
+        [
+          { GroupStart: { task_id: 'm' } },
+          {
+            FillStrokePolygon: {
+              points: diamond,
+              color_id: 256,
+              stroke_color_id: 15,
+              stroke_width: 1,
+            },
+          },
+          'GroupEnd',
+        ],
+        [...standard, [{ Row: 0 }, '#ffffff']],
+      ),
+    );
+    expect(hitRegions).toEqual([{ taskId: 'm', x: 4, y: 2, w: 12, h: 12 }]);
+  });
+});

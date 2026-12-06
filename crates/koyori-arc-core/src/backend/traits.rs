@@ -81,4 +81,11 @@ pub enum NativeDrawOp {
         halo_color_id: u16,
         halo_width: f64,
     },
+    /// `FillPolygon` with an outline (`DrawOp::FillStrokePolygon`).
+    FillStrokePolygon {
+        points: Vec<(f64, f64)>,
+        color_id: u16,
+        stroke_color_id: u16,
+        stroke_width: f64,
+    },
 }

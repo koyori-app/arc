@@ -96,6 +96,14 @@ export type DrawOp =
         halo_color_id: number;
         halo_width: number;
       };
+    }
+  | {
+      FillStrokePolygon: {
+        points: [number, number][];
+        color_id: number;
+        stroke_color_id: number;
+        stroke_width: number;
+      };
     };
 
 export interface TaskHitRegion {
@@ -313,8 +321,10 @@ export function replayCommands(
       continue;
     }
 
-    if ('FillPolygon' in op) {
-      const { points, color_id } = op.FillPolygon;
+    if ('FillPolygon' in op || 'FillStrokePolygon' in op) {
+      // `FillStrokePolygon` strokes its outline over the fill, as SVG draws a
+      // polygon with a stroke.
+      const { points, color_id } = 'FillPolygon' in op ? op.FillPolygon : op.FillStrokePolygon;
       if (points.length === 0) continue;
       ctx.fillStyle = resolveColor(buffer, color_id, ctx.canvas);
       ctx.beginPath();
@@ -324,6 +334,11 @@ export function replayCommands(
       }
       ctx.closePath();
       ctx.fill();
+      if ('FillStrokePolygon' in op) {
+        const { stroke_color_id, stroke_width } = op.FillStrokePolygon;
+        applyStrokeStyle(ctx, buffer, stroke_color_id, stroke_width, null);
+        ctx.stroke();
+      }
       if (currentTaskId && points.length > 0) {
         const xs = points.map((p) => p[0]);
         const ys = points.map((p) => p[1]);

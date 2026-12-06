@@ -474,6 +474,11 @@ fn native_op_tags(op: &NativeDrawOp) -> Vec<u16> {
             halo_color_id,
             ..
         } => vec![*color_id, *halo_color_id],
+        NativeDrawOp::FillStrokePolygon {
+            color_id,
+            stroke_color_id,
+            ..
+        } => vec![*color_id, *stroke_color_id],
         NativeDrawOp::GroupStart { .. } | NativeDrawOp::GroupEnd => vec![],
     }
 }
@@ -566,4 +571,124 @@ fn a_colour_number_names_one_id() {
     assert_eq!(ColorId::from_tag(255), None);
     assert_eq!(ColorId::from_tag(256), Some(ColorId::Row(0)));
     assert_eq!(ColorId::from_tag(300), Some(ColorId::Row(44)));
+}
+
+/// The diamond of a task whose row gives a colour keeps its outline in every
+/// backend: SVG, the canvas commands and the native ops draw the same outline
+/// colour and width over the same fill.
+#[test]
+fn a_coloured_milestone_keeps_its_outline_in_every_backend() {
+    let tasks_json = r#"[{"id":"a","title":"A","progress_pct":50,"start":"2026-11-02","end":"2026-11-06"},{"id":"m","title":"M","progress_pct":0,"start":"2026-11-08","end":"2026-11-08"}]"#;
+    let tasks: Vec<GanttTask> = serde_json::from_str(tasks_json).unwrap();
+    let graph = GanttGraph {
+        tasks,
+        deps: vec![],
+    };
+    let epoch = NaiveDate::from_ymd_opt(2026, 11, 2).unwrap();
+    for color in ["#ffffff", "#1e3a8a"] {
+        for (state, outline) in [
+            ("normal", ColorId::BarStroke),
+            ("warn", ColorId::WarnStroke),
+        ] {
+            let case = format!("{color} {state}");
+            let rows_json = format!(
+                r#"[{{"kind":"task","task_id":"a"}},{{"kind":"task","task_id":"m","color":"{color}","state":"{state}"}}]"#
+            );
+            let rows: Vec<GanttRow> = serde_json::from_str(&rows_json).unwrap();
+            let list =
+                build_display_list_with_rows(&graph, Some(&rows), epoch, &ChartOptions::default());
+            let stroke = list.palette.resolve(outline).to_string();
+
+            let out = render_svg(tasks_json, "[]", None, s(&rows_json));
+            let m = group_svg(&out, "m");
+            assert!(
+                m.contains(&format!(
+                    r#"fill="{color}" stroke="{stroke}" stroke-width="1"/>"#
+                )),
+                "{case}: {m}"
+            );
+
+            let buffer: serde_json::Value = serde_json::from_str(&render_canvas_commands(
+                tasks_json,
+                "[]",
+                None,
+                s(&rows_json),
+            ))
+            .unwrap();
+            let ops = group_ops(&buffer, "m");
+            let diamonds: Vec<_> = ops
+                .iter()
+                .filter_map(|op| op.get("FillStrokePolygon"))
+                .collect();
+            assert_eq!(diamonds.len(), 1, "{case}: {ops:?}");
+            assert!(
+                ops.iter().all(|op| op.get("FillPolygon").is_none()),
+                "{case}: the outlined op replaces the plain one: {ops:?}"
+            );
+            let d = diamonds[0];
+            let tag_color = |v: &serde_json::Value| {
+                let id = ColorId::from_tag(v.as_u64().unwrap() as u16).unwrap();
+                list.palette.resolve(id).to_string()
+            };
+            assert_eq!(tag_color(&d["color_id"]), color, "{case}");
+            assert_eq!(tag_color(&d["stroke_color_id"]), stroke, "{case}");
+            assert_eq!(d["stroke_width"], 1.0, "{case}");
+
+            let BackendOutput::NativeDrawList(native) = NativeBackend.render(&list) else {
+                panic!("native backend returns a native draw list");
+            };
+            let refs: std::collections::HashMap<u16, &str> = native
+                .palette_refs
+                .iter()
+                .map(|(tag, c)| (*tag, c.as_str()))
+                .collect();
+            let outlined: Vec<_> = native
+                .ops
+                .iter()
+                .filter_map(|op| match op {
+                    NativeDrawOp::FillStrokePolygon {
+                        color_id,
+                        stroke_color_id,
+                        stroke_width,
+                        ..
+                    } => Some((*color_id, *stroke_color_id, *stroke_width)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(outlined.len(), 1, "{case}");
+            let (fill_tag, stroke_tag, width) = outlined[0];
+            assert_eq!(refs.get(&fill_tag).copied(), Some(color), "{case}");
+            assert_eq!(
+                refs.get(&stroke_tag).copied(),
+                Some(stroke.as_str()),
+                "{case}"
+            );
+            assert_eq!(width, 1.0, "{case}");
+        }
+    }
+}
+
+/// A diamond with no row colour keeps the plain fill op in canvas and native,
+/// so a chart with no row colour draws as before.
+#[test]
+fn a_milestone_without_a_colour_keeps_the_plain_fill() {
+    let tasks_json =
+        r#"[{"id":"m","title":"M","progress_pct":0,"start":"2026-11-08","end":"2026-11-08"}]"#;
+    let rows_json = r#"[{"kind":"task","task_id":"m","state":"warn"}]"#;
+    let buffer: serde_json::Value = serde_json::from_str(&render_canvas_commands(
+        tasks_json,
+        "[]",
+        None,
+        s(rows_json),
+    ))
+    .unwrap();
+    let ops = group_ops(&buffer, "m");
+    assert!(
+        ops.iter().any(|op| op.get("FillPolygon").is_some()),
+        "{ops:?}"
+    );
+    assert!(
+        ops.iter().all(|op| op.get("FillStrokePolygon").is_none()),
+        "{ops:?}"
+    );
 }
