@@ -465,6 +465,7 @@ fn native_op_tags(op: &NativeDrawOp) -> Vec<u16> {
     match op {
         NativeDrawOp::FillRect { color_id, .. }
         | NativeDrawOp::FillRectAlpha { color_id, .. }
+        | NativeDrawOp::StrokePathAlpha { color_id, .. }
         | NativeDrawOp::StrokePath { color_id, .. }
         | NativeDrawOp::StrokePolyline { color_id, .. }
         | NativeDrawOp::FillPolygon { color_id, .. }

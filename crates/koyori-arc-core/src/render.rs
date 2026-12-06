@@ -275,6 +275,7 @@ struct WireOptions {
     progress_line: ProgressLineMode,
     row_color_progress: RowColorProgress,
     row_color_percent: RowColorPercent,
+    highlight_task_id: Option<String>,
 }
 
 /// Every key `options_json` may carry. A key outside this list is refused so
@@ -299,6 +300,7 @@ const OPTION_KEYS: &[&str] = &[
     "progress_line",
     "row_color_progress",
     "row_color_percent",
+    "highlight_task_id",
 ];
 
 fn options_error(message: impl std::fmt::Display) -> RenderError {
@@ -330,6 +332,7 @@ fn parse_wire_options(options_json: Option<&str>) -> Result<WireOptions, RenderE
         progress_line: ProgressLineMode::Shown,
         row_color_progress: RowColorProgress::Shade,
         row_color_percent: RowColorPercent::Halo,
+        highlight_task_id: None,
     };
     let Some(json) = options_json else {
         return Ok(wire);
@@ -430,6 +433,17 @@ fn parse_wire_options(options_json: Option<&str>) -> Result<WireOptions, RenderE
                     }
                 }
             }
+            "highlight_task_id" => match value {
+                serde_json::Value::String(id) if id.chars().count() <= MAX_NOTE_CHARS => {
+                    wire.highlight_task_id = Some(id)
+                }
+                serde_json::Value::String(_) => {
+                    return Err(options_error(format!(
+                        "highlight_task_id: more than {MAX_NOTE_CHARS} characters"
+                    )))
+                }
+                _ => return Err(options_error("highlight_task_id: expected a string")),
+            },
             "row_color_percent" => {
                 wire.row_color_percent = match value.as_str() {
                     Some("halo") => RowColorPercent::Halo,
@@ -607,6 +621,7 @@ impl ResolvedOptions {
             progress_line: self.wire.progress_line,
             row_color_progress: self.wire.row_color_progress,
             row_color_percent: self.wire.row_color_percent,
+            highlight_task_id: self.wire.highlight_task_id.clone(),
             ..Default::default()
         }
     }

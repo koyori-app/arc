@@ -163,3 +163,12 @@ pub const ROW_PROGRESS_LINE_GAP_PX: f64 = 2.0;
 pub const ROW_COLOR_HALO_PX: f64 = 3.0;
 /// The ring of the outline's colour round the dot of a coloured `point` row.
 pub const ROW_COLOR_RING_PX: f64 = 1.0;
+
+/// The least gap between the trunks of two blockers' styled edges; a trunk
+/// closer to one already drawn moves aside by this much
+/// (docs/design/dep-routing.md, 3.2).
+pub const DEP_TRUNK_GAP_PX: f64 = 4.0;
+/// The width of an edge of the highlighted task.
+pub const DEP_HIGHLIGHT_WIDTH_PX: f64 = 2.5;
+/// The opacity of an edge of a task other than the highlighted one.
+pub const DEP_DIM_OPACITY: f64 = 0.25;

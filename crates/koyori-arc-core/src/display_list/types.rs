@@ -416,6 +416,10 @@ pub struct ChartOptions {
     pub row_color_progress: RowColorProgress,
     /// How a bar a task row gives a colour shows its percent label.
     pub row_color_percent: RowColorPercent,
+    /// The task whose edges are drawn strong, the rest faint. `None`, or an id
+    /// the chart does not have, draws every edge alike. See
+    /// docs/design/dep-routing.md (3.4).
+    pub highlight_task_id: Option<String>,
 }
 
 /// How a bar a task row gives a colour shows its progress. Only rows with a
@@ -611,6 +615,12 @@ pub enum PathSemantic {
     /// (`DEP_DELAYED_DASH`). Added last, so the variants before it keep their
     /// place in every serialised form.
     DelayedDependencyArrow,
+    /// A dependency edge drawn faint at `DEP_DIM_OPACITY` while another task is
+    /// highlighted (docs/design/dep-routing.md, 3.4). Added last with the one
+    /// after it.
+    DimmedDependencyArrow,
+    /// A `DelayedDependencyArrow` drawn faint.
+    DimmedDelayedDependencyArrow,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

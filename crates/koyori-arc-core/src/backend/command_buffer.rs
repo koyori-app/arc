@@ -84,4 +84,15 @@ pub enum DrawOp {
         halo_color_id: u16,
         halo_width: f64,
     },
+    /// A path stroked at an opacity below 1, dashed when `dash` is given: a
+    /// dependency edge drawn faint while another task is highlighted. Added
+    /// after the ops before it, so they keep their place in every serialised
+    /// form.
+    StrokePathAlpha {
+        d: String,
+        color_id: u16,
+        width: f64,
+        alpha: f64,
+        dash: Option<String>,
+    },
 }

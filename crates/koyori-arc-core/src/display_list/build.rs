@@ -555,9 +555,6 @@ pub fn build_display_list_with_rows(
 
     // Dependencies layer
     let (task_map, row_map) = task_maps(&graph.tasks, &plan);
-
-    let mut dep_prims = Vec::new();
-    let mut link_prims = Vec::new();
     let link_ctx = LinkContext {
         plan: &plan,
         axis: &axis,
@@ -567,100 +564,17 @@ pub fn build_display_list_with_rows(
         days_right,
         row_window,
     };
-    for dep in &graph.deps {
-        if dep.is_styled() {
-            if let Some(link) = styled_link(&link_ctx, dep, &task_map, &row_map) {
-                link_prims.push(link.path);
-                note_prims.extend(link.labels);
-            }
-            continue;
-        }
-        let Some(from_t) = task_map.get(dep.blocker_task_id.as_str()) else {
-            continue;
-        };
-        let Some(to_t) = task_map.get(dep.blocked_task_id.as_str()) else {
-            continue;
-        };
-        let Some(from_r) = row_map.get(dep.blocker_task_id.as_str()) else {
-            continue;
-        };
-        let Some(to_r) = row_map.get(dep.blocked_task_id.as_str()) else {
-            continue;
-        };
-        let (from_r, to_r) = (*from_r, *to_r);
-        if !dep_incident_to_window(from_r, to_r, row_window) {
-            continue;
-        }
-
-        let from_x = axis.x(from_t.start_days(epoch));
-        let from_w = axis.len(task_bar_width_days(from_t, epoch));
-        let to_x = axis.x(to_t.start_days(epoch));
-
-        if view_days.is_some() {
-            let in_view = |x: f64| x >= label_w && x <= days_right;
-            if !in_view(from_x + from_w / 2.0) || !in_view(to_x) {
-                continue;
-            }
-        }
-
-        let mut start_x = from_x + from_w / 2.0;
-        while to_x < start_x + ROW_PADDING && start_x > from_x + ROW_PADDING {
-            start_x -= DEP_BACKOFF_STEP_PX;
-        }
-        start_x -= DEP_BACKOFF_STEP_PX;
-
-        let (from_slot, to_slot) = (&plan.slots[from_r], &plan.slots[to_r]);
-        let start_y = plan.bar_top(from_slot) + bar_h;
-        let end_x = to_x - ARROW_LEAD;
-        let end_y = to_slot.y_top + to_slot.height / 2.0;
-
-        let from_is_below_to = from_r > to_r;
-        let mut curve = ARROW_CURVE;
-        let clockwise = if from_is_below_to { 1 } else { 0 };
-        let mut curve_y = if from_is_below_to { -curve } else { curve };
-
-        let path = if to_x <= from_x + ROW_PADDING {
-            let mut down_1 = ROW_PADDING / 2.0 - curve;
-            if down_1 < 0.0 {
-                down_1 = 0.0;
-                curve = ROW_PADDING / 2.0;
-                curve_y = if from_is_below_to { -curve } else { curve };
-            }
-            let down_2 = end_y - curve_y;
-            // The detour runs `ROW_PADDING` left of the blocked bar and turns a
-            // curve further left. A bar on the first day of a chart without the
-            // title column starts half a bar from the left edge, so the detour
-            // is held inside the chart: it turns no further left than x = 0, and
-            // the head, which opens `ARROW_HEAD` back from its tip, ends no
-            // further left than the turn. A chart whose detour fits is drawn as
-            // it was.
-            let left = (to_x - ROW_PADDING).max(curve.max(ARROW_HEAD));
-            let end_x = end_x.max(left);
-            let neg_curve = -curve;
-            format!(
-                "M {start_x} {start_y} v {down_1} a {curve} {curve} 0 0 1 {neg_curve} {curve} H {left} a {curve} {curve} 0 0 {clockwise} {neg_curve} {curve_y} V {down_2} a {curve} {curve} 0 0 {clockwise} {curve} {curve_y} L {end_x} {end_y} m -{ARROW_HEAD} -{ARROW_HEAD} l {ARROW_HEAD} {ARROW_HEAD} l -{ARROW_HEAD} {ARROW_HEAD}"
-            )
-        } else {
-            if end_x < start_x + curve {
-                curve = end_x - start_x;
-            }
-            let offset = if from_is_below_to {
-                end_y + curve
-            } else {
-                end_y - curve
-            };
-            format!(
-                "M {start_x} {start_y} V {offset} a {curve} {curve} 0 0 {clockwise} {curve} {curve_y} L {end_x} {end_y} m -{ARROW_HEAD} -{ARROW_HEAD} l {ARROW_HEAD} {ARROW_HEAD} l -{ARROW_HEAD} {ARROW_HEAD}"
-            )
-        };
-
-        dep_prims.push(Primitive::Path(PathPrim {
-            d: path,
-            stroke: ColorId::Dep,
-            stroke_width: 1.5,
-            semantic: PathSemantic::DependencyArrow,
-        }));
-    }
+    // A highlighted task the chart does not have highlights nothing.
+    let highlight = options
+        .highlight_task_id
+        .as_deref()
+        .filter(|id| graph.tasks.iter().any(|t| t.id == *id));
+    let DependencyLayers {
+        plain: dep_prims,
+        links: link_prims,
+        labels: link_labels,
+    } = dependency_layers(&link_ctx, &graph.deps, &task_map, &row_map, highlight);
+    note_prims.extend(link_labels);
     layers.push(Layer {
         kind: LayerKind::Dependencies,
         primitives: dep_prims,
@@ -1105,7 +1019,7 @@ fn dep_notes_right_edge(
         };
         deps.iter()
             .filter(|d| d.is_styled())
-            .filter_map(|d| styled_link(&ctx, d, &task_map, &row_map))
+            .filter_map(|d| styled_link(&ctx, d, Emphasis::Plain, &task_map, &row_map))
             .map(|link| link.right)
             .fold(0.0, f64::max)
     } else {
@@ -1119,15 +1033,185 @@ fn dep_notes_right_edge(
     }
 }
 
+/// The edges of a chart: the plain edges, the styled edges' paths and their
+/// labels. Only these change with the highlighted task; every other layer is
+/// built the same with or without one, so a highlight can be redrawn by
+/// rebuilding these alone (docs/design/dep-routing.md, 3.5).
+struct DependencyLayers {
+    plain: Vec<Primitive>,
+    links: Vec<Primitive>,
+    labels: Vec<Primitive>,
+}
+
+fn dependency_layers(
+    ctx: &LinkContext,
+    deps: &[GanttDep],
+    task_map: &HashMap<&str, &GanttTask>,
+    row_map: &HashMap<&str, usize>,
+    highlight: Option<&str>,
+) -> DependencyLayers {
+    let LinkContext {
+        plan,
+        axis,
+        epoch,
+        bar_h,
+        view_days,
+        days_right,
+        row_window,
+    } = *ctx;
+    let label_w = axis.label_w;
+    let mut dep_prims = Vec::new();
+    let mut links = Vec::new();
+    let mut labels = Vec::new();
+    for dep in deps {
+        let emphasis = Emphasis::of(dep, highlight);
+        if dep.is_styled() {
+            if let Some(mut link) = styled_link(ctx, dep, emphasis, task_map, row_map) {
+                labels.append(&mut link.labels);
+                links.push(link);
+            }
+            continue;
+        }
+        let Some(from_t) = task_map.get(dep.blocker_task_id.as_str()) else {
+            continue;
+        };
+        let Some(to_t) = task_map.get(dep.blocked_task_id.as_str()) else {
+            continue;
+        };
+        let Some(from_r) = row_map.get(dep.blocker_task_id.as_str()) else {
+            continue;
+        };
+        let Some(to_r) = row_map.get(dep.blocked_task_id.as_str()) else {
+            continue;
+        };
+        let (from_r, to_r) = (*from_r, *to_r);
+        if !dep_incident_to_window(from_r, to_r, row_window) {
+            continue;
+        }
+
+        let from_x = axis.x(from_t.start_days(epoch));
+        let from_w = axis.len(task_bar_width_days(from_t, epoch));
+        let to_x = axis.x(to_t.start_days(epoch));
+
+        if view_days.is_some() {
+            let in_view = |x: f64| x >= label_w && x <= days_right;
+            if !in_view(from_x + from_w / 2.0) || !in_view(to_x) {
+                continue;
+            }
+        }
+
+        let mut start_x = from_x + from_w / 2.0;
+        while to_x < start_x + ROW_PADDING && start_x > from_x + ROW_PADDING {
+            start_x -= DEP_BACKOFF_STEP_PX;
+        }
+        start_x -= DEP_BACKOFF_STEP_PX;
+
+        let (from_slot, to_slot) = (&plan.slots[from_r], &plan.slots[to_r]);
+        let start_y = plan.bar_top(from_slot) + bar_h;
+        let end_x = to_x - ARROW_LEAD;
+        let end_y = to_slot.y_top + to_slot.height / 2.0;
+
+        let from_is_below_to = from_r > to_r;
+        let mut curve = ARROW_CURVE;
+        let clockwise = if from_is_below_to { 1 } else { 0 };
+        let mut curve_y = if from_is_below_to { -curve } else { curve };
+
+        let path = if to_x <= from_x + ROW_PADDING {
+            let mut down_1 = ROW_PADDING / 2.0 - curve;
+            if down_1 < 0.0 {
+                down_1 = 0.0;
+                curve = ROW_PADDING / 2.0;
+                curve_y = if from_is_below_to { -curve } else { curve };
+            }
+            let down_2 = end_y - curve_y;
+            // The detour runs `ROW_PADDING` left of the blocked bar and turns a
+            // curve further left. A bar on the first day of a chart without the
+            // title column starts half a bar from the left edge, so the detour
+            // is held inside the chart: it turns no further left than x = 0, and
+            // the head, which opens `ARROW_HEAD` back from its tip, ends no
+            // further left than the turn. A chart whose detour fits is drawn as
+            // it was.
+            let left = (to_x - ROW_PADDING).max(curve.max(ARROW_HEAD));
+            let end_x = end_x.max(left);
+            let neg_curve = -curve;
+            format!(
+                "M {start_x} {start_y} v {down_1} a {curve} {curve} 0 0 1 {neg_curve} {curve} H {left} a {curve} {curve} 0 0 {clockwise} {neg_curve} {curve_y} V {down_2} a {curve} {curve} 0 0 {clockwise} {curve} {curve_y} L {end_x} {end_y} m -{ARROW_HEAD} -{ARROW_HEAD} l {ARROW_HEAD} {ARROW_HEAD} l -{ARROW_HEAD} {ARROW_HEAD}"
+            )
+        } else {
+            if end_x < start_x + curve {
+                curve = end_x - start_x;
+            }
+            let offset = if from_is_below_to {
+                end_y + curve
+            } else {
+                end_y - curve
+            };
+            format!(
+                "M {start_x} {start_y} V {offset} a {curve} {curve} 0 0 {clockwise} {curve} {curve_y} L {end_x} {end_y} m -{ARROW_HEAD} -{ARROW_HEAD} l {ARROW_HEAD} {ARROW_HEAD} l -{ARROW_HEAD} {ARROW_HEAD}"
+            )
+        };
+
+        dep_prims.push(Primitive::Path(PathPrim {
+            d: path,
+            stroke: ColorId::Dep,
+            stroke_width: emphasis.width(),
+            semantic: emphasis.semantic(false),
+        }));
+    }
+    // Dimmed plain edges under the rest.
+    dep_prims.sort_by_key(|p| {
+        !matches!(
+            p,
+            Primitive::Path(PathPrim {
+                semantic: PathSemantic::DimmedDependencyArrow,
+                ..
+            })
+        )
+    });
+    DependencyLayers {
+        plain: dep_prims,
+        links: bundle_links(links),
+        labels,
+    }
+}
+
 /// What a styled edge draws.
 struct StyledLink {
     path: Primitive,
     labels: Vec<Primitive>,
     /// The furthest right the route, its arrow head and its labels reach.
     right: f64,
+    /// The trunk and branch of a route that goes straight down (or up) from
+    /// its blocker and right into the blocked bar; `None` for every other
+    /// shape, which is drawn on its own (docs/design/dep-routing.md, 3.1).
+    branch: Option<LinkBranch>,
+}
+
+/// Where a styled edge leaves its blocker, for bundling: the blocker's slot,
+/// and for a row point the bits of its x.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum TrunkFrom {
+    Bar(usize),
+    Point(usize, u64),
+}
+
+/// A route of the form trunk-then-branch: down (or up) from `(x, y)` to `ey`,
+/// then right to `ex`.
+#[derive(Debug, Clone, Copy)]
+struct LinkBranch {
+    from: TrunkFrom,
+    x: f64,
+    y: f64,
+    ey: f64,
+    ex: f64,
+    /// How far the trunk may move from `x` and stay on the blocker: a bar's
+    /// trunk moves left inside the bar, a point's right inside its day.
+    min_x: f64,
+    max_x: f64,
 }
 
 /// What every styled edge reads off the chart.
+#[derive(Clone, Copy)]
 struct LinkContext<'a> {
     plan: &'a RowPlan,
     axis: &'a XAxis,
@@ -1241,6 +1325,7 @@ fn link_end(
 fn styled_link(
     ctx: &LinkContext,
     dep: &GanttDep,
+    emphasis: Emphasis,
     task_map: &HashMap<&str, &GanttTask>,
     row_map: &HashMap<&str, usize>,
 ) -> Option<StyledLink> {
@@ -1275,6 +1360,7 @@ fn styled_link(
     let right_edge = ctx.days_right;
     let color = dep_color(dep.state);
     let mut labels = Vec::new();
+    let mut branch = None;
     let (points, tip_right) = match (&from, &to) {
         (LinkEnd::Edge { .. }, LinkEnd::Edge { .. }) => return None,
         // The blocked task lies outside: along the blocker's row to the edge.
@@ -1366,6 +1452,30 @@ fn styled_link(
                 ));
             }
             let points = if ex - DEP_EXIT_INSET_PX >= sx {
+                let (trunk_from, min_x, max_x) = match &from {
+                    LinkEnd::Bar { left, right, .. } => (
+                        TrunkFrom::Bar(from_slot),
+                        (*left + DEP_EXIT_INSET_PX.min((*right - *left) / 2.0)).min(sx),
+                        sx,
+                    ),
+                    LinkEnd::Point { x, .. } => (
+                        TrunkFrom::Point(from_slot, x.to_bits()),
+                        sx,
+                        (*x + ctx.axis.px_per_day)
+                            .min(ex - DEP_EXIT_INSET_PX)
+                            .max(sx),
+                    ),
+                    LinkEnd::Edge { .. } => return None,
+                };
+                branch = Some(LinkBranch {
+                    from: trunk_from,
+                    x: sx,
+                    y: sy,
+                    ey,
+                    ex,
+                    min_x,
+                    max_x,
+                });
                 vec![(sx, sy), (sx, ey), (ex, ey)]
             } else {
                 let s = &ctx.plan.slots[to_slot];
@@ -1399,16 +1509,243 @@ fn styled_link(
         path: Primitive::Path(PathPrim {
             d,
             stroke: color,
-            stroke_width: 1.5,
-            semantic: if dep.state == Some(DepState::Delayed) {
-                PathSemantic::DelayedDependencyArrow
-            } else {
-                PathSemantic::DependencyArrow
-            },
+            stroke_width: emphasis.width(),
+            semantic: emphasis.semantic(dep.state == Some(DepState::Delayed)),
         }),
         labels,
         right,
+        branch,
     })
+}
+
+/// The path of a route of points, with its arrow head at the last point.
+fn link_d(points: &[(f64, f64)], tip_right: bool) -> String {
+    let Some(&(tx, ty)) = points.last() else {
+        return String::new();
+    };
+    let head = if tip_right { -ARROW_HEAD } else { ARROW_HEAD };
+    format!(
+        "{} M {} {} L {tx} {ty} L {} {}",
+        rounded_path(points),
+        tx + head,
+        ty - ARROW_HEAD,
+        tx + head,
+        ty + ARROW_HEAD,
+    )
+}
+
+/// How an edge is drawn against the highlighted task
+/// (docs/design/dep-routing.md, 3.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Emphasis {
+    /// No task is highlighted.
+    Plain,
+    /// The edge blocks or is blocked by the highlighted task.
+    Strong,
+    /// Another task is highlighted.
+    Dim,
+}
+
+impl Emphasis {
+    fn of(dep: &GanttDep, highlight: Option<&str>) -> Self {
+        match highlight {
+            None => Emphasis::Plain,
+            Some(id) if dep.blocker_task_id == id || dep.blocked_task_id == id => Emphasis::Strong,
+            Some(_) => Emphasis::Dim,
+        }
+    }
+
+    fn width(self) -> f64 {
+        match self {
+            Emphasis::Strong => DEP_HIGHLIGHT_WIDTH_PX,
+            Emphasis::Plain | Emphasis::Dim => 1.5,
+        }
+    }
+
+    /// The semantic of an edge path; a dimmed path is drawn at
+    /// `DEP_DIM_OPACITY`.
+    fn semantic(self, delayed: bool) -> PathSemantic {
+        match (self, delayed) {
+            (Emphasis::Dim, false) => PathSemantic::DimmedDependencyArrow,
+            (Emphasis::Dim, true) => PathSemantic::DimmedDelayedDependencyArrow,
+            (_, false) => PathSemantic::DependencyArrow,
+            (_, true) => PathSemantic::DelayedDependencyArrow,
+        }
+    }
+}
+
+/// The styled edges as drawn: the edges leaving one blocker the same way, in
+/// the same colour and the same emphasis, share one trunk and branch off at
+/// their rows; a trunk that runs over another blocker's moves aside
+/// (docs/design/dep-routing.md, 3.1 and 3.2). Dimmed paths come first, under
+/// the rest.
+fn bundle_links(links: Vec<StyledLink>) -> Vec<Primitive> {
+    struct Bundle {
+        key: (TrunkFrom, bool, ColorId, PathSemantic, u64),
+        stroke: ColorId,
+        width: f64,
+        semantic: PathSemantic,
+        branches: Vec<(LinkBranch, Primitive)>,
+        x: f64,
+        /// Where the bundle's first edge came in the chart's order.
+        at: usize,
+    }
+    let mut singles: Vec<(usize, Primitive)> = Vec::new();
+    let mut bundles: Vec<Bundle> = Vec::new();
+    for (at, link) in links.into_iter().enumerate() {
+        let Primitive::Path(path) = &link.path else {
+            singles.push((at, link.path));
+            continue;
+        };
+        let Some(b) = link.branch else {
+            singles.push((at, link.path));
+            continue;
+        };
+        let key = (
+            b.from,
+            b.ey > b.y,
+            path.stroke,
+            path.semantic,
+            path.stroke_width.to_bits(),
+        );
+        match bundles.iter_mut().find(|bundle| bundle.key == key) {
+            Some(bundle) => bundle.branches.push((b, link.path)),
+            None => bundles.push(Bundle {
+                key,
+                stroke: path.stroke,
+                width: path.stroke_width,
+                semantic: path.semantic,
+                x: b.x,
+                at,
+                branches: vec![(b, link.path)],
+            }),
+        }
+    }
+
+    // Move each trunk off the ones placed before it: top blocker first, and
+    // on one row the trunk furthest right first.
+    let span = |bundle: &Bundle| {
+        let y = bundle.branches[0].0.y;
+        bundle
+            .branches
+            .iter()
+            .fold((y, y), |(lo, hi), (b, _)| (lo.min(b.ey), hi.max(b.ey)))
+    };
+    let slot_of = |from: TrunkFrom| match from {
+        TrunkFrom::Bar(s) | TrunkFrom::Point(s, _) => s,
+    };
+    let mut order: Vec<usize> = (0..bundles.len()).collect();
+    order.sort_by(|&a, &b| {
+        let (fa, fb) = (bundles[a].key.0, bundles[b].key.0);
+        slot_of(fa)
+            .cmp(&slot_of(fb))
+            .then(bundles[b].x.total_cmp(&bundles[a].x))
+    });
+    let mut placed: Vec<(f64, (f64, f64))> = Vec::new();
+    for &i in &order {
+        let (lo, hi) = span(&bundles[i]);
+        let first = bundles[i].branches[0].0;
+        let (min_x, max_x) = bundles[i]
+            .branches
+            .iter()
+            .fold((first.min_x, first.max_x), |(a, b), (br, _)| {
+                (a.max(br.min_x), b.min(br.max_x))
+            });
+        let step = match first.from {
+            TrunkFrom::Bar(_) => -DEP_TRUNK_GAP_PX,
+            TrunkFrom::Point(..) => DEP_TRUNK_GAP_PX,
+        };
+        let clash = |x: f64| {
+            placed.iter().any(|&(px, (plo, phi))| {
+                (x - px).abs() < DEP_TRUNK_GAP_PX && lo <= phi && plo <= hi
+            })
+        };
+        let mut x = first.x;
+        while clash(x) {
+            let next = x + step;
+            if next < min_x - 1e-9 || next > max_x + 1e-9 {
+                x = first.x;
+                break;
+            }
+            x = next;
+        }
+        bundles[i].x = x;
+        placed.push((x, (lo, hi)));
+    }
+
+    let mut out = singles;
+    for bundle in bundles {
+        let moved = bundle.x != bundle.branches[0].0.x;
+        let at = bundle.at;
+        if bundle.branches.len() == 1 && !moved {
+            out.extend(bundle.branches.into_iter().map(|(_, path)| (at, path)));
+            continue;
+        }
+        let x = bundle.x;
+        let d = if bundle.branches.len() == 1 {
+            let b = bundle.branches[0].0;
+            link_d(&[(x, b.y), (x, b.ey), (b.ex, b.ey)], true)
+        } else {
+            trunk_d(
+                x,
+                &bundle.branches.iter().map(|(b, _)| *b).collect::<Vec<_>>(),
+            )
+        };
+        out.push((
+            at,
+            Primitive::Path(PathPrim {
+                d,
+                stroke: bundle.stroke,
+                stroke_width: bundle.width,
+                semantic: bundle.semantic,
+            }),
+        ));
+    }
+    // Dimmed paths under the rest; otherwise the order the edges came in.
+    out.sort_by_key(|(at, p)| {
+        let dimmed = matches!(
+            p,
+            Primitive::Path(PathPrim {
+                semantic: PathSemantic::DimmedDependencyArrow
+                    | PathSemantic::DimmedDelayedDependencyArrow,
+                ..
+            })
+        );
+        (!dimmed, *at)
+    });
+    out.into_iter().map(|(_, p)| p).collect()
+}
+
+/// One trunk at `x` and its branches: down (or up) from the blocker to the
+/// furthest row, a rounded turn into each row, and an arrow head at each
+/// blocked bar.
+fn trunk_d(x: f64, branches: &[LinkBranch]) -> String {
+    let y = branches[0].y;
+    let corner = |b: &LinkBranch| {
+        DEP_CORNER_PX
+            .min((b.ey - y).abs() / 2.0)
+            .min((b.ex - x).abs() / 2.0)
+    };
+    let far = branches
+        .iter()
+        .max_by(|a, b| (a.ey - y).abs().total_cmp(&(b.ey - y).abs()))
+        .expect("a bundle has a branch");
+    let dir = sign(far.ey - y);
+    let mut d = format!("M {x} {y} L {x} {}", far.ey - dir * corner(far));
+    for b in branches {
+        let r = corner(b);
+        let (ey, ex) = (b.ey, b.ex);
+        d.push_str(&format!(
+            " M {x} {} Q {x} {ey} {} {ey} L {ex} {ey} M {} {} L {ex} {ey} L {} {}",
+            ey - dir * r,
+            x + r,
+            ex - ARROW_HEAD,
+            ey - ARROW_HEAD,
+            ex - ARROW_HEAD,
+            ey + ARROW_HEAD,
+        ));
+    }
+    d
 }
 
 /// An orthogonal polyline as a path with its corners rounded by

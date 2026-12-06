@@ -124,7 +124,7 @@ hover や click で arc-vue が自ら強調を動かす作りは採らない。
 - canvas: `DrawOp` の末に `StrokePathAlpha`（`d`・`color_id`・`width`・`alpha`・`dash`）を足す。arc-vue の `replayCommands` は `globalAlpha` を掛けて描き、元に戻す。
 - native: canvas と同じ op を持たせる。
 - 既定の出力: 3.1 と 3.2 は鍵のある辺の道を、強調を渡さぬ図でも変える。鍵のある辺を持つ図の像（VRT と Chromatic の物語を含む）は変わる。出力を縛る固定値は鍵の無い辺しか含まず、鍵の無い辺は道を変えないので、`default_output_pin` の固定値は変わらない。
-- 鍵のある辺を縛る今の試験（`tests/dependency_states.rs`）のうち、辺が一本だけの図は道が変わらない。同じ阻む端から出る辺が二本以上ある試験は、道が一つの `PathPrim` にまとまるので、期待の形を改める。
+- 鍵のある辺を縛る今の試験（`tests/dependency_states.rs`）は、どれも同じ阻む端から辺を二本以上出さず、重なる幹も持たないので、期待は変わらない。束ねで辺の並びが変わらぬよう、束ねた道は束ねる前の最初の辺の位置に置く。
 
 ## 5. 試験
 

@@ -1,5 +1,6 @@
 use crate::display_list::constants::{
-    DEFAULT_FONT_SIZE_PX, DEP_DELAYED_DASH, ROW_COLOR_HALO_PX, ROW_COLOR_REST_OPACITY,
+    DEFAULT_FONT_SIZE_PX, DEP_DELAYED_DASH, DEP_DIM_OPACITY, ROW_COLOR_HALO_PX,
+    ROW_COLOR_REST_OPACITY,
 };
 use crate::display_list::types::*;
 use crate::display_list::DisplayList;
@@ -100,8 +101,17 @@ fn render_primitive(svg: &mut String, prim: &Primitive, palette: &Palette) {
                 stroke = palette.resolve(p.stroke),
                 width = p.stroke_width,
             ));
-            if p.semantic == PathSemantic::DelayedDependencyArrow {
+            if matches!(
+                p.semantic,
+                PathSemantic::DelayedDependencyArrow | PathSemantic::DimmedDelayedDependencyArrow
+            ) {
                 push_dash(svg, Some(DEP_DELAYED_DASH));
+            }
+            if matches!(
+                p.semantic,
+                PathSemantic::DimmedDependencyArrow | PathSemantic::DimmedDelayedDependencyArrow
+            ) {
+                svg.push_str(&format!(r#" stroke-opacity="{DEP_DIM_OPACITY}""#));
             }
             svg.push_str("/>");
         }

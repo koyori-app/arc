@@ -1,6 +1,6 @@
 use crate::display_list::constants::{
-    DEFAULT_FONT_SIZE_PX, DEFAULT_FONT_WEIGHT, DEP_DELAYED_DASH, ROW_COLOR_HALO_PX,
-    ROW_COLOR_REST_OPACITY,
+    DEFAULT_FONT_SIZE_PX, DEFAULT_FONT_WEIGHT, DEP_DELAYED_DASH, DEP_DIM_OPACITY,
+    ROW_COLOR_HALO_PX, ROW_COLOR_REST_OPACITY,
 };
 use crate::display_list::types::*;
 use crate::display_list::DisplayList;
@@ -87,6 +87,21 @@ fn collect_draw_ops(prim: &Primitive, palette: &Palette, ops: &mut Vec<DrawOp>) 
                 color_id: color_id_tag(l.stroke),
                 width: l.stroke_width,
                 dash: l.stroke_dash.clone(),
+            });
+        }
+        Primitive::Path(p)
+            if matches!(
+                p.semantic,
+                PathSemantic::DimmedDependencyArrow | PathSemantic::DimmedDelayedDependencyArrow
+            ) =>
+        {
+            ops.push(DrawOp::StrokePathAlpha {
+                d: p.d.clone(),
+                color_id: color_id_tag(p.stroke),
+                width: p.stroke_width,
+                alpha: DEP_DIM_OPACITY,
+                dash: (p.semantic == PathSemantic::DimmedDelayedDependencyArrow)
+                    .then(|| DEP_DELAYED_DASH.to_string()),
             });
         }
         Primitive::Path(p) => {
