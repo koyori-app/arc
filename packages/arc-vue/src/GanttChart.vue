@@ -144,6 +144,13 @@ const props = defineProps<{
    * `ColoredBarText` and `ColoredBarHalo`), `'hidden'` not at all.
    */
   rowColorPercent?: RowColorPercent;
+  /**
+   * The task whose dependency edges are drawn strong, the others faint. Left
+   * out, or an id the chart does not have, draws every edge alike. The chart
+   * does not set it itself: pass the task the caller has selected, for
+   * instance from `taskClick`.
+   */
+  highlightTaskId?: string | null;
   /** Render backend — default `svg` preserves existing DOM projection. */
   backend?: 'svg' | 'canvas';
   /** Override auto-detected device tier (VRT / Storybook should pin this). */
@@ -350,6 +357,7 @@ function chartOptionsJson(scroll: { scroll_y: number; client_height: number } | 
     progressLine: props.progressLine,
     rowColorProgress: props.rowColorProgress,
     rowColorPercent: props.rowColorPercent,
+    highlightTaskId: props.highlightTaskId,
   });
 }
 

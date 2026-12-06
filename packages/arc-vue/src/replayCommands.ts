@@ -85,6 +85,15 @@ export type DrawOp =
       };
     }
   | {
+      StrokePathAlpha: {
+        d: string;
+        color_id: number;
+        width: number;
+        alpha: number;
+        dash: string | null;
+      };
+    }
+  | {
       DrawHaloText: {
         x: number;
         y: number;
@@ -345,6 +354,17 @@ export function replayCommands(
       applyStrokeStyle(ctx, buffer, color_id, width, null);
       const path = new Path2D(d);
       ctx.stroke(path);
+      continue;
+    }
+
+    if ('StrokePathAlpha' in op) {
+      const { d, color_id, width, alpha, dash } = op.StrokePathAlpha;
+      applyStrokeStyle(ctx, buffer, color_id, width, dash);
+      const before = ctx.globalAlpha;
+      ctx.globalAlpha = before * alpha;
+      ctx.stroke(new Path2D(d));
+      ctx.globalAlpha = before;
+      ctx.setLineDash([]);
       continue;
     }
 

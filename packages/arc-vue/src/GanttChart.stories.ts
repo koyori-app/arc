@@ -424,6 +424,36 @@ export const DenseDependenciesCanvas: Story = {
   render: Default.render,
 };
 
+// The same chart with one task highlighted: Client's edges, in and out, drawn
+// strong, the others faint.
+export const DenseDependenciesHighlight: Story = {
+  args: { ...DenseDependencies.args, highlightTaskId: 'd6' },
+  render: Default.render,
+};
+
+export const DenseDependenciesHighlightCanvas: Story = {
+  args: { ...DenseDependenciesHighlight.args, backend: 'canvas' },
+  render: Default.render,
+};
+
+// A caller that highlights the task clicked on the chart: the chart only draws
+// the id it is given, and the caller keeps it as its selection.
+export const DenseDependenciesClickToHighlight: Story = {
+  args: { ...DenseDependencies.args },
+  render: (args) => ({
+    components: { GanttChart },
+    setup() {
+      const selected = ref<string | null>(null);
+      const onTaskClick = (task: GanttTask) => {
+        selected.value = selected.value === task.id ? null : task.id;
+      };
+      return { args, selected, onTaskClick };
+    },
+    template:
+      '<GanttChart v-bind="args" :highlight-task-id="selected" @task-click="onTaskClick" />',
+  }),
+};
+
 // Bars in the colours a caller's rows give them, such as each task's status
 // colour: pale (white, yellow), dark (navy) and a token, one row warned. Each
 // bar keeps an outline in its state's colour, and the label inside reads over

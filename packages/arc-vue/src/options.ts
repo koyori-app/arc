@@ -92,6 +92,7 @@ export interface ChartOptionsInput {
   progressLine?: ProgressLineMode | null;
   rowColorProgress?: RowColorProgress | null;
   rowColorPercent?: RowColorPercent | null;
+  highlightTaskId?: string | null;
 }
 
 /**
@@ -118,6 +119,7 @@ export interface ChartOptions {
   progress_line?: ProgressLineMode;
   row_color_progress?: RowColorProgress;
   row_color_percent?: RowColorPercent;
+  highlight_task_id?: string;
 }
 
 export function buildOptionsJson(input: ChartOptionsInput): string | undefined {
@@ -150,5 +152,6 @@ export function buildOptionsJson(input: ChartOptionsInput): string | undefined {
   if (input.progressLine != null) options.progress_line = input.progressLine;
   if (input.rowColorProgress != null) options.row_color_progress = input.rowColorProgress;
   if (input.rowColorPercent != null) options.row_color_percent = input.rowColorPercent;
+  if (input.highlightTaskId != null) options.highlight_task_id = input.highlightTaskId;
   return Object.keys(options).length === 0 ? undefined : JSON.stringify(options);
 }
