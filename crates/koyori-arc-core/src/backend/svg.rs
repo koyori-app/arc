@@ -127,7 +127,7 @@ fn render_primitive(svg: &mut String, prim: &Primitive, palette: &Palette) {
         }
         Primitive::Polygon(p) => {
             let class = match p.semantic {
-                PolygonSemantic::Milestone => {
+                PolygonSemantic::Milestone | PolygonSemantic::ColoredMilestone => {
                     format!("bar-milestone bar-tier-{}", p.tier.css_suffix())
                 }
                 PolygonSemantic::HardDeadline => "hard-deadline".to_string(),

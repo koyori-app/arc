@@ -128,6 +128,16 @@ fn collect_draw_ops(prim: &Primitive, palette: &Palette, ops: &mut Vec<DrawOp>) 
                 dash: p.stroke_dash.clone(),
             });
         }
+        // Only the coloured diamond takes its outline here: the others keep the
+        // ops they had, so a chart with no row colour draws as before.
+        Primitive::Polygon(p) if p.semantic == PolygonSemantic::ColoredMilestone => {
+            ops.push(DrawOp::FillStrokePolygon {
+                points: p.points.clone(),
+                color_id: color_id_tag(p.fill),
+                stroke_color_id: color_id_tag(p.stroke),
+                stroke_width: p.stroke_width,
+            });
+        }
         Primitive::Polygon(p) => {
             ops.push(DrawOp::FillPolygon {
                 points: p.points.clone(),

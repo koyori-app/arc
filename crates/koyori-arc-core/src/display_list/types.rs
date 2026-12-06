@@ -652,6 +652,10 @@ pub enum PolygonSemantic {
     Milestone,
     /// The diamond of a task row's hard deadline.
     HardDeadline,
+    /// The diamond of a task whose row gives a colour: the colour inside an
+    /// outline of the state's colour, which every backend draws. Added last,
+    /// so the variants before it keep their place in every serialised form.
+    ColoredMilestone,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

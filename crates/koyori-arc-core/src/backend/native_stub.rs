@@ -120,6 +120,15 @@ fn collect_native_ops(prim: &Primitive, palette: &Palette, ops: &mut Vec<NativeD
                 dash: p.stroke_dash.clone(),
             });
         }
+        // As in the canvas backend, only the coloured diamond takes its outline.
+        Primitive::Polygon(p) if p.semantic == PolygonSemantic::ColoredMilestone => {
+            ops.push(NativeDrawOp::FillStrokePolygon {
+                points: p.points.clone(),
+                color_id: color_id_tag(p.fill),
+                stroke_color_id: color_id_tag(p.stroke),
+                stroke_width: p.stroke_width,
+            });
+        }
         Primitive::Polygon(p) => {
             ops.push(NativeDrawOp::FillPolygon {
                 points: p.points.clone(),
@@ -208,6 +217,11 @@ fn op_color_tags(op: &NativeDrawOp) -> Vec<u16> {
             halo_color_id,
             ..
         } => vec![*color_id, *halo_color_id],
+        NativeDrawOp::FillStrokePolygon {
+            color_id,
+            stroke_color_id,
+            ..
+        } => vec![*color_id, *stroke_color_id],
         NativeDrawOp::GroupStart { .. } | NativeDrawOp::GroupEnd => vec![],
     }
 }

@@ -358,7 +358,10 @@ pub fn build_display_list_with_rows(
                 },
                 stroke_width: 1.0,
                 tier,
-                semantic: PolygonSemantic::Milestone,
+                semantic: match row_color {
+                    Some(_) => PolygonSemantic::ColoredMilestone,
+                    None => PolygonSemantic::Milestone,
+                },
             }));
             if percent_labels == LabelMode::Shown {
                 let label = percent_label(task, epoch, &axis, bar_h);
