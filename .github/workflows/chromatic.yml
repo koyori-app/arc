@@ -45,6 +45,7 @@ jobs:
         working-directory: packages/arc-vue
 
       - name: Publish to Chromatic
+        id: chromatic
         uses: chromaui/action@94713c544284a14195de3b50ef24301579f1877e # latest
         with:
           projectToken: ${{ secrets.CHROMATIC_PROJECT_TOKEN }}
@@ -54,3 +55,26 @@ jobs:
           exitZeroOnChanges: true
           autoAcceptChanges: master
           skip: ${{ github.event.pull_request.draft == true }}
+
+      # TurboSnap が撮った数と引き継いだ数を job の要約に残し、vrt.yml の
+      # 撮影対象（selected-stories など）と読み比べられるようにする。
+      - name: Show Chromatic capture counts
+        if: always() && steps.chromatic.outcome != 'skipped'
+        env:
+          TEST_COUNT: ${{ steps.chromatic.outputs.testCount }}
+          ACTUAL_CAPTURE_COUNT: ${{ steps.chromatic.outputs.actualCaptureCount }}
+          INHERITED_CAPTURE_COUNT: ${{ steps.chromatic.outputs.inheritedCaptureCount }}
+          CHANGE_COUNT: ${{ steps.chromatic.outputs.changeCount }}
+          SPEC_COUNT: ${{ steps.chromatic.outputs.specCount }}
+        run: |
+          {
+            echo '### Chromatic の撮影数'
+            echo
+            echo '| output | 値 |'
+            echo '| --- | --- |'
+            echo "| \`specCount\` | ${SPEC_COUNT:--} |"
+            echo "| \`testCount\` | ${TEST_COUNT:--} |"
+            echo "| \`actualCaptureCount\` | ${ACTUAL_CAPTURE_COUNT:--} |"
+            echo "| \`inheritedCaptureCount\` | ${INHERITED_CAPTURE_COUNT:--} |"
+            echo "| \`changeCount\` | ${CHANGE_COUNT:--} |"
+          } >> "$GITHUB_STEP_SUMMARY"
