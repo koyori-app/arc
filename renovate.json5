@@ -1,0 +1,47 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    // 新しく足した action も、commit の番号で指し、版を注釈に残す形に揃える。
+    // workflows の uses: は全て `@<commit> # <版か枝の名>` で書いている。
+    // 既にこの形の物は、番号と注釈を一緒に上げる（注釈が枝の名なら番号だけ）。
+    "helpers:pinGitHubActionDigests"
+  ],
+  // 上げるのは Rust の toolchain と GitHub Actions だけにする。
+  // 何のために: 初めて Renovate を入れた時に、npm と cargo の依存の PR が一度に
+  // 立たないようにする。npm と cargo は、手で上げる流れが落ち着いてから足す。
+  // rust-toolchain は根の rust-toolchain.toml（と古い形の rust-toolchain）を拾い、
+  // Rust の配布の一覧（rust-version）から次の版を引く。
+  "enabledManagers": ["rust-toolchain", "github-actions"],
+  "ignorePresets": [":prHourlyLimit2"],
+  // 窓は月曜の 5 時から 9 時（JST）。人が寝ている明け方に PR と CI を湧かせる。
+  "schedule": ["after 5am and before 9am on monday"],
+  "timezone": "Asia/Tokyo",
+  // 自動では merge しない。人が CI と変更を見て押す。
+  "automerge": false,
+  // 枝を焼き直すのは、衝突した時だけにする。
+  "rebaseWhen": "conflicted",
+  // この札を貼った PR だけは、master より遅れるたびに焼き直す。
+  "keepUpdatedLabel": "dependencies/keep-updated",
+  "prHourlyLimit": 100,
+  "prConcurrentLimit": 100,
+  "branchConcurrentLimit": 100,
+  "labels": ["dependencies"],
+  "packageRules": [
+    {
+      // action の上げは、出てから 1 日置いてから PR にする（供給網の冷却）。
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["minor", "patch", "digest"],
+      "minimumReleaseAge": "1 day"
+    },
+    {
+      // Rust の toolchain の上げは一つの群れにし、冷却を置かずに出す。
+      // toolchain の更新は lint の増減で CI が落ちうるので、自動では merge しない。
+      "matchManagers": ["rust-toolchain"],
+      "matchDepNames": ["rust"],
+      "groupName": "rust-toolchain",
+      "automerge": false,
+      "minimumReleaseAge": null
+    }
+  ]
+}

@@ -49,11 +49,13 @@ jobs:
       # GitHub のコミットステータスを貼る先になるため。既定の「master への
       # マージコミット」は GitHub 上に残らず、ステータスを貼れない。
       # push イベントでは pull_request コンテキストが空なので github.sha に落ちる。
-      # （--only-changed を使わないので、git 履歴のための fetch-depth: 0 は不要）
+      # fetch-depth: 0 は、--only-changed が baseline のコミットまでの git 履歴を
+      # 辿って変更を判じるために要る。shallow clone だと全撮影へ倒れる。
       - name: Checkout arc
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
           persist-credentials: false
 
       # ── ここから WASM の段取り（chromatic.yml と同じ順）──
@@ -87,27 +89,63 @@ jobs:
       - name: Install dependencies
         run: pnpm install
 
-      # --stats-json は chromatic.yml の build と同じ命に揃えるために付ける
-      # （arc-vue の storybook が preview-stats.json を出すだけで、害は無い）。
+      # 生成証跡（vrt-provenance.json）を作るため、build を vrt stamp に通す。
+      # only-changed は、成果物がその commit で build された証（stamp の証跡）が
+      # 無いと全撮影へ倒れる。CLI は upload の段の vrt-actions も落とすが、
+      # build はその前に走るので、ここで同じ版を先に落とす。
+      #
+      # 固定値の sha256 で検める（Release の .sha256 と同じ場所から取ると、
+      # Release 自体の差し替えを防げない）。版は下の cli-version と揃える。
+      - name: Download vrt CLI
+        env:
+          VRT_CLI_TAG: cli-v0.1.3
+          VRT_CLI_SHA256: 11f32a1a229487ec620a1b70267dfccb7cf746a086df9503e18f42672adf211b
+        run: |
+          dir="$RUNNER_TEMP/vrt-cli"
+          mkdir -p "$dir"
+          asset=vrt-x86_64-unknown-linux-gnu.tar.gz
+          curl -sSLf -o "$dir/$asset" \
+            "https://github.com/koyori-app/vrt/releases/download/${VRT_CLI_TAG}/${asset}"
+          echo "${VRT_CLI_SHA256}  $dir/$asset" | sha256sum -c -
+          tar -xzf "$dir/$asset" -C "$dir"
+          "$dir/vrt" --version
+          echo "VRT_CLI=$dir/vrt" >> "$GITHUB_ENV"
+
+      # Storybook の build を vrt stamp に通し、--stats-json で preview-stats.json を出す。
+      #
+      # build は repo の根から撃つ（-c で packages/arc-vue/.storybook を指す）。
+      # vrt CLI は stats のモジュール名を CLI を撃った場所からの相対で読み、
+      # vrt-actions は CLI を repo の根で撃つ。packages/arc-vue で build すると
+      # stats の名が packages/arc-vue 相対になり、変えた file が依存グラフに
+      # 見つからず全撮影へ倒れる。
+      #
+      # stamp は build の前後で HEAD が同じで、追跡中の file が汚れていないことを
+      # 確かめ、古い成果物を消してから build する。VRT の token はこの段に渡さない。
       - name: Build Storybook
-        run: pnpm build-storybook --stats-json
-        working-directory: packages/arc-vue
+        run: >-
+          "$VRT_CLI" stamp --dir packages/arc-vue/storybook-static --
+          packages/arc-vue/node_modules/.bin/storybook build
+          -c packages/arc-vue/.storybook -o packages/arc-vue/storybook-static --stats-json
 
       # vrt-actions で Storybook を VRT にアップロードする。
-      # only-changed: false —— arc の story は現状一枚で節約の値打ちが無く、
-      #   chromatic との並行比較では「撮らなかった」を作らないことを優先する。
+      # only-changed: preview-stats.json と git 履歴から、変更の届く物語だけを撮る。
+      #   baseline が無い・依存や .storybook/ の変更・依存グラフの外の変更
+      #   （wasm の core を含む）は全撮影へ倒れ、理由が fallback-reason に出る。
+      #   chromatic.yml の onlyChanged（TurboSnap）と撮る数を読み比べる。
       # wait: 比較完了まで待ち、結果を終了コードで返す
       #   passed=0 / changes_detected=1 / failed=2
       # branch と commit は vrt-actions が PR の head 情報を優先して解決する。
       - name: Upload to VRT
-        uses: koyori-app/vrt-actions@ca529f2000f543930dda075f0a7501eeb56d1a1e # main @ 2026-08-26
+        id: vrt
+        uses: koyori-app/vrt-actions@0bba57c2a831da5a5fb2cf1f64dcf7c1f3bbcbf2 # v1.1.0
         with:
           token: ${{ secrets.VRT_TOKEN }}
           project: koyori/arc
           url: https://vrt.koyori.app/api
           mode: storybook
           dir: packages/arc-vue/storybook-static
-          only-changed: false
+          only-changed: true
+          stats-json: packages/arc-vue/storybook-static/preview-stats.json
           wait: true
           # 差分あり (changes_detected) はこのジョブを赤にしない。
           # このジョブが表すのは「撮影と比較が問題なく走ったか」で、
@@ -119,4 +157,27 @@ jobs:
           exit-zero-on-changes: true
           # 既定値 latest だと将来の CLI Release 公開で挙動が変わりうるため、
           # 動作確認済みのバージョンに固定する（task の vrt.yml と同じ判断）。
-          cli-version: cli-v0.1.2
+          cli-version: cli-v0.1.3
+
+      # 撮影対象の選択の結果を job の要約に残す。vrt-actions も要約を書くが、
+      # 六つの output を名前のまま並べ、Chromatic の数と読み比べられるようにする。
+      - name: Show VRT selection
+        if: always() && steps.vrt.outcome != 'skipped'
+        env:
+          OPTIMIZATION_STATUS: ${{ steps.vrt.outputs.optimization-status }}
+          FALLBACK_REASON: ${{ steps.vrt.outputs.fallback-reason }}
+          SELECTED_STORIES: ${{ steps.vrt.outputs.selected-stories }}
+          CAPTURED_STORIES: ${{ steps.vrt.outputs.captured-stories }}
+          REUSED_STORIES: ${{ steps.vrt.outputs.reused-stories }}
+          TOTAL_STORIES: ${{ steps.vrt.outputs.total-stories }}
+        run: |
+          {
+            echo '### VRT の撮影対象'
+            echo
+            echo '| output | 値 |'
+            echo '| --- | --- |'
+            for name in OPTIMIZATION_STATUS FALLBACK_REASON SELECTED_STORIES CAPTURED_STORIES REUSED_STORIES TOTAL_STORIES; do
+              key="$(echo "$name" | tr 'A-Z_' 'a-z-')"
+              printf "| \`%s\` | %s |\n" "$key" "${!name:--}"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
