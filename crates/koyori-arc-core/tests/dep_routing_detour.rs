@@ -253,10 +253,10 @@ fn tiered_weighting_draws_the_delayed_edge_dark_and_the_open_ones_faint() {
     // The delayed edge: dashed, 2px, opaque.
     assert!(dashed[0].contains(r#"stroke-width="2""#), "{}", dashed[0]);
     assert!(!dashed[0].contains("stroke-opacity"), "{}", dashed[0]);
-    // The open edges (the normal one and the plain one): 1px at 0.6.
+    // The open edges (the normal one and the plain one): 1px at 0.7 (`DEP_MUTED_OPACITY`).
     let muted: Vec<&&str> = paths
         .iter()
-        .filter(|p| p.contains(r#"stroke-opacity="0.6""#))
+        .filter(|p| p.contains(r#"stroke-opacity="0.7""#))
         .collect();
     assert_eq!(muted.len(), 2, "{svg}");
     assert!(muted.iter().all(|p| p.contains(r#"stroke-width="1""#)));
@@ -280,7 +280,7 @@ fn a_highlight_weighs_over_the_tiers() {
         tiered, flat,
         "with a highlight the weighting changes nothing"
     );
-    assert!(!tiered.contains(r#"stroke-opacity="0.6""#));
+    assert!(!tiered.contains(r#"stroke-opacity="0.7""#));
 }
 
 #[test]
@@ -298,7 +298,7 @@ fn tiered_weighting_reaches_canvas_with_the_same_alpha() {
         .iter()
         .filter_map(|op| op.get("StrokePathAlpha")?["alpha"].as_f64())
         .collect();
-    assert_eq!(alphas, vec![0.6, 0.6], "{canvas}");
+    assert_eq!(alphas, vec![0.7, 0.7], "{canvas}");
 }
 
 #[test]
