@@ -576,7 +576,17 @@ pub fn build_display_list_with_rows(
         plain: dep_prims,
         links: link_prims,
         labels: link_labels,
-    } = dependency_layers(&link_ctx, &graph.deps, &task_map, &row_map, highlight);
+    } = dependency_layers(
+        &link_ctx,
+        &graph.deps,
+        &task_map,
+        &row_map,
+        EdgeStyle {
+            highlight,
+            emphasis: options.dep_emphasis,
+            filter: options.dep_filter,
+        },
+    );
     note_prims.extend(link_labels);
     layers.push(Layer {
         kind: LayerKind::Dependencies,
@@ -1046,12 +1056,34 @@ struct DependencyLayers {
     labels: Vec<Primitive>,
 }
 
+/// What decides which edges are drawn and how strong: the highlighted task
+/// (one the chart has), the weighting and the filter.
+#[derive(Clone, Copy)]
+struct EdgeStyle<'a> {
+    highlight: Option<&'a str>,
+    emphasis: DepEmphasis,
+    filter: DepFilter,
+}
+
+impl EdgeStyle<'_> {
+    /// Whether the filter draws `dep` (docs/design/dep-routing.md, 3.8).
+    fn draws(&self, dep: &GanttDep) -> bool {
+        match self.filter {
+            DepFilter::All => true,
+            DepFilter::Delayed => dep.state == Some(DepState::Delayed),
+            DepFilter::Selected => self
+                .highlight
+                .is_some_and(|id| dep.blocker_task_id == id || dep.blocked_task_id == id),
+        }
+    }
+}
+
 fn dependency_layers(
     ctx: &LinkContext,
     deps: &[GanttDep],
     task_map: &HashMap<&str, &GanttTask>,
     row_map: &HashMap<&str, usize>,
-    highlight: Option<&str>,
+    style: EdgeStyle,
 ) -> DependencyLayers {
     let LinkContext {
         plan,
@@ -1066,8 +1098,8 @@ fn dependency_layers(
     let mut dep_prims = Vec::new();
     let mut links = Vec::new();
     let mut labels = Vec::new();
-    for dep in deps {
-        let emphasis = Emphasis::of(dep, highlight);
+    for dep in deps.iter().filter(|dep| style.draws(dep)) {
+        let emphasis = Emphasis::of(dep, style);
         if dep.is_styled() {
             if let Some(mut link) = styled_link(ctx, dep, emphasis, task_map, row_map) {
                 labels.append(&mut link.labels);
@@ -1161,16 +1193,8 @@ fn dependency_layers(
             semantic: emphasis.semantic(false),
         }));
     }
-    // Dimmed plain edges under the rest.
-    dep_prims.sort_by_key(|p| {
-        !matches!(
-            p,
-            Primitive::Path(PathPrim {
-                semantic: PathSemantic::DimmedDependencyArrow,
-                ..
-            })
-        )
-    });
+    // Faint plain edges under the rest.
+    dep_prims.sort_by_key(|p| !matches!(p, Primitive::Path(path) if path.semantic.is_faint_edge()));
     DependencyLayers {
         plain: dep_prims,
         links: bundle_links(links),
@@ -1184,9 +1208,10 @@ struct StyledLink {
     labels: Vec<Primitive>,
     /// The furthest right the route, its arrow head and its labels reach.
     right: f64,
-    /// The trunk and branch of a route that goes straight down (or up) from
-    /// its blocker and right into the blocked bar; `None` for every other
-    /// shape, which is drawn on its own (docs/design/dep-routing.md, 3.1).
+    /// The trunk and branch of a route that goes down (or up) from its
+    /// blocker, straight right into the blocked bar or round its row's border
+    /// back to the bar's head; `None` for every other shape, which is drawn on
+    /// its own (docs/design/dep-routing.md, 3.1 and 3.6).
     branch: Option<LinkBranch>,
 }
 
@@ -1199,7 +1224,9 @@ enum TrunkFrom {
 }
 
 /// A route of the form trunk-then-branch: down (or up) from `(x, y)` to `ey`,
-/// then right to `ex`.
+/// then right to `ex`; or, for a blocked bar that starts before the trunk,
+/// down (or up) to the blocked row's near border, back left along it, and into
+/// the bar's head at `(ex, ey)`.
 #[derive(Debug, Clone, Copy)]
 struct LinkBranch {
     from: TrunkFrom,
@@ -1207,6 +1234,9 @@ struct LinkBranch {
     y: f64,
     ey: f64,
     ex: f64,
+    /// For a route round the row's border: the border's y and the x the
+    /// route turns back at, left of the blocked bar.
+    turn: Option<(f64, f64)>,
     /// How far the trunk may move from `x` and stay on the blocker: a bar's
     /// trunk moves left inside the bar, a point's right inside its day.
     min_x: f64,
@@ -1454,28 +1484,30 @@ fn styled_link(
                     color,
                 ));
             }
+            let trunk_from_and_range = |from: &LinkEnd| match from {
+                LinkEnd::Bar { left, right, .. } => Some((
+                    TrunkFrom::Bar(from_slot),
+                    (*left + DEP_EXIT_INSET_PX.min((*right - *left) / 2.0)).min(sx),
+                    sx,
+                )),
+                LinkEnd::Point { x, .. } => Some((
+                    TrunkFrom::Point(from_slot, x.to_bits()),
+                    sx,
+                    (*x + ctx.axis.px_per_day)
+                        .min(ex - DEP_EXIT_INSET_PX)
+                        .max(sx),
+                )),
+                LinkEnd::Edge { .. } => None,
+            };
+            let (trunk_from, min_x, max_x) = trunk_from_and_range(&from)?;
             let points = if ex - DEP_EXIT_INSET_PX >= sx {
-                let (trunk_from, min_x, max_x) = match &from {
-                    LinkEnd::Bar { left, right, .. } => (
-                        TrunkFrom::Bar(from_slot),
-                        (*left + DEP_EXIT_INSET_PX.min((*right - *left) / 2.0)).min(sx),
-                        sx,
-                    ),
-                    LinkEnd::Point { x, .. } => (
-                        TrunkFrom::Point(from_slot, x.to_bits()),
-                        sx,
-                        (*x + ctx.axis.px_per_day)
-                            .min(ex - DEP_EXIT_INSET_PX)
-                            .max(sx),
-                    ),
-                    LinkEnd::Edge { .. } => return None,
-                };
                 branch = Some(LinkBranch {
                     from: trunk_from,
                     x: sx,
                     y: sy,
                     ey,
                     ex,
+                    turn: None,
                     min_x,
                     max_x,
                 });
@@ -1484,6 +1516,20 @@ fn styled_link(
                 let s = &ctx.plan.slots[to_slot];
                 let border = if down { s.y_top } else { s.y_bottom() };
                 let back = (ex - DEP_DETOUR_PX).max(DEP_CORNER_PX);
+                // The trunk may move left inside the bar, but no nearer the
+                // turn back than two corners, so the leg along the border
+                // keeps its rounded turns.
+                let min_x = min_x.max(back + 2.0 * DEP_CORNER_PX).min(sx);
+                branch = Some(LinkBranch {
+                    from: trunk_from,
+                    x: sx,
+                    y: sy,
+                    ey,
+                    ex,
+                    turn: Some((border, back)),
+                    min_x,
+                    max_x,
+                });
                 vec![(sx, sy), (sx, border), (back, border), (back, ey), (ex, ey)]
             };
             (points, true)
@@ -1538,39 +1584,53 @@ fn link_d(points: &[(f64, f64)], tip_right: bool) -> String {
 }
 
 /// How an edge is drawn against the highlighted task
-/// (docs/design/dep-routing.md, 3.4).
+/// (docs/design/dep-routing.md, 3.4) and, with none, under the tiered
+/// weighting (3.7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Emphasis {
-    /// No task is highlighted.
+    /// No task is highlighted, and the edges are weighted alike.
     Plain,
     /// The edge blocks or is blocked by the highlighted task.
     Strong,
     /// Another task is highlighted.
     Dim,
+    /// Tiered, no task highlighted: an edge that holds a task up (`delayed`).
+    Alert,
+    /// Tiered, no task highlighted: an open edge that holds nothing up.
+    Muted,
 }
 
 impl Emphasis {
-    fn of(dep: &GanttDep, highlight: Option<&str>) -> Self {
-        match highlight {
-            None => Emphasis::Plain,
+    fn of(dep: &GanttDep, style: EdgeStyle) -> Self {
+        match style.highlight {
             Some(id) if dep.blocker_task_id == id || dep.blocked_task_id == id => Emphasis::Strong,
             Some(_) => Emphasis::Dim,
+            None => match (style.emphasis, dep.state) {
+                (DepEmphasis::Flat, _) => Emphasis::Plain,
+                (DepEmphasis::Tiered, Some(DepState::Delayed)) => Emphasis::Alert,
+                // A done edge keeps its colour and weight.
+                (DepEmphasis::Tiered, Some(DepState::Done)) => Emphasis::Plain,
+                (DepEmphasis::Tiered, _) => Emphasis::Muted,
+            },
         }
     }
 
     fn width(self) -> f64 {
         match self {
             Emphasis::Strong => DEP_HIGHLIGHT_WIDTH_PX,
+            Emphasis::Alert => DEP_ALERT_WIDTH_PX,
+            Emphasis::Muted => DEP_MUTED_WIDTH_PX,
             Emphasis::Plain | Emphasis::Dim => 1.5,
         }
     }
 
     /// The semantic of an edge path; a dimmed path is drawn at
-    /// `DEP_DIM_OPACITY`.
+    /// `DEP_DIM_OPACITY`, a muted one at `DEP_MUTED_OPACITY`.
     fn semantic(self, delayed: bool) -> PathSemantic {
         match (self, delayed) {
             (Emphasis::Dim, false) => PathSemantic::DimmedDependencyArrow,
             (Emphasis::Dim, true) => PathSemantic::DimmedDelayedDependencyArrow,
+            (Emphasis::Muted, false) => PathSemantic::MutedDependencyArrow,
             (_, false) => PathSemantic::DependencyArrow,
             (_, true) => PathSemantic::DelayedDependencyArrow,
         }
@@ -1629,10 +1689,10 @@ fn bundle_links(links: Vec<StyledLink>) -> Vec<Primitive> {
     // on one row the trunk furthest right first.
     let span = |bundle: &Bundle| {
         let y = bundle.branches[0].0.y;
-        bundle
-            .branches
-            .iter()
-            .fold((y, y), |(lo, hi), (b, _)| (lo.min(b.ey), hi.max(b.ey)))
+        bundle.branches.iter().fold((y, y), |(lo, hi), (b, _)| {
+            let far = b.trunk_end();
+            (lo.min(far), hi.max(far))
+        })
     };
     let slot_of = |from: TrunkFrom| match from {
         TrunkFrom::Bar(s) | TrunkFrom::Point(s, _) => s,
@@ -1687,7 +1747,19 @@ fn bundle_links(links: Vec<StyledLink>) -> Vec<Primitive> {
         let x = bundle.x;
         let d = if bundle.branches.len() == 1 {
             let b = bundle.branches[0].0;
-            link_d(&[(x, b.y), (x, b.ey), (b.ex, b.ey)], true)
+            match b.turn {
+                None => link_d(&[(x, b.y), (x, b.ey), (b.ex, b.ey)], true),
+                Some((border, back)) => link_d(
+                    &[
+                        (x, b.y),
+                        (x, border),
+                        (back, border),
+                        (back, b.ey),
+                        (b.ex, b.ey),
+                    ],
+                    true,
+                ),
+            }
         } else {
             trunk_d(
                 x,
@@ -1704,24 +1776,29 @@ fn bundle_links(links: Vec<StyledLink>) -> Vec<Primitive> {
             }),
         ));
     }
-    // Dimmed paths under the rest; otherwise the order the edges came in.
+    // Faint paths under the rest; otherwise the order the edges came in.
     out.sort_by_key(|(at, p)| {
-        let dimmed = matches!(
-            p,
-            Primitive::Path(PathPrim {
-                semantic: PathSemantic::DimmedDependencyArrow
-                    | PathSemantic::DimmedDelayedDependencyArrow,
-                ..
-            })
-        );
-        (!dimmed, *at)
+        let faint = matches!(p, Primitive::Path(path) if path.semantic.is_faint_edge());
+        (!faint, *at)
     });
     out.into_iter().map(|(_, p)| p).collect()
 }
 
+impl LinkBranch {
+    /// Where the trunk turns off into this branch: the blocked row's middle,
+    /// or for a route round the row's border, that border.
+    fn trunk_end(&self) -> f64 {
+        match self.turn {
+            None => self.ey,
+            Some((border, _)) => border,
+        }
+    }
+}
+
 /// One trunk at `x` and its branches: down (or up) from the blocker to the
 /// furthest row, a rounded turn into each row, and an arrow head at each
-/// blocked bar.
+/// blocked bar. A branch round its row's border turns off the trunk at the
+/// border, runs back left along it, and turns into the bar's head.
 fn trunk_d(x: f64, branches: &[LinkBranch]) -> String {
     let y = branches[0].y;
     let corner = |b: &LinkBranch| {
@@ -1731,17 +1808,46 @@ fn trunk_d(x: f64, branches: &[LinkBranch]) -> String {
     };
     let far = branches
         .iter()
-        .max_by(|a, b| (a.ey - y).abs().total_cmp(&(b.ey - y).abs()))
+        .max_by(|a, b| {
+            (a.trunk_end() - y)
+                .abs()
+                .total_cmp(&(b.trunk_end() - y).abs())
+        })
         .expect("a bundle has a branch");
-    let dir = sign(far.ey - y);
-    let mut d = format!("M {x} {y} L {x} {}", far.ey - dir * corner(far));
+    let dir = sign(far.trunk_end() - y);
+    // Where a branch leaves the trunk: a branch round the border redraws the
+    // trunk's last leg (up to two corners) so its own turns are rounded the
+    // same as a route drawn on its own.
+    let leave = |b: &LinkBranch| match b.turn {
+        None => b.ey - dir * corner(b),
+        Some((border, _)) => border - dir * (2.0 * DEP_CORNER_PX).min((border - y).abs()),
+    };
+    let mut d = format!("M {x} {y} L {x} {}", leave(far));
     for b in branches {
-        let r = corner(b);
         let (ey, ex) = (b.ey, b.ex);
+        match b.turn {
+            None => {
+                let r = corner(b);
+                d.push_str(&format!(
+                    " M {x} {} Q {x} {ey} {} {ey} L {ex} {ey}",
+                    ey - dir * r,
+                    x + r,
+                ));
+            }
+            Some((border, back)) => {
+                let route = rounded_path(&[
+                    (x, leave(b)),
+                    (x, border),
+                    (back, border),
+                    (back, ey),
+                    (ex, ey),
+                ]);
+                d.push(' ');
+                d.push_str(&route);
+            }
+        }
         d.push_str(&format!(
-            " M {x} {} Q {x} {ey} {} {ey} L {ex} {ey} M {} {} L {ex} {ey} L {} {}",
-            ey - dir * r,
-            x + r,
+            " M {} {} L {ex} {ey} L {} {}",
             ex - ARROW_HEAD,
             ey - ARROW_HEAD,
             ex - ARROW_HEAD,

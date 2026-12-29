@@ -17,6 +17,8 @@ export type { LegendSpec, LegendTier, LegendProgressLine } from './legend';
 export type {
   BarAlign,
   ChartOptions,
+  DepEmphasis,
+  DepFilter,
   LabelMode,
   LegendMode,
   PaletteOverrides,

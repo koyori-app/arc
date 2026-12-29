@@ -10,8 +10,8 @@ use crate::display_list::legend::legend_spec;
 use crate::display_list::rows::RowPlan;
 use crate::display_list::{
     types::{
-        BarAlign, ChartOptions, ColorId, LabelMode, LegendMode, Palette, ProgressLineMode,
-        RowColorPercent, RowColorProgress, Scale, ViewRange, WeekendDays,
+        BarAlign, ChartOptions, ColorId, DepEmphasis, DepFilter, LabelMode, LegendMode, Palette,
+        ProgressLineMode, RowColorPercent, RowColorProgress, Scale, ViewRange, WeekendDays,
     },
     DisplayList, ScrollViewport,
 };
@@ -276,6 +276,8 @@ struct WireOptions {
     row_color_progress: RowColorProgress,
     row_color_percent: RowColorPercent,
     highlight_task_id: Option<String>,
+    dep_emphasis: DepEmphasis,
+    dep_filter: DepFilter,
 }
 
 /// Every key `options_json` may carry. A key outside this list is refused so
@@ -301,6 +303,8 @@ const OPTION_KEYS: &[&str] = &[
     "row_color_progress",
     "row_color_percent",
     "highlight_task_id",
+    "dep_emphasis",
+    "dep_filter",
 ];
 
 fn options_error(message: impl std::fmt::Display) -> RenderError {
@@ -333,6 +337,8 @@ fn parse_wire_options(options_json: Option<&str>) -> Result<WireOptions, RenderE
         row_color_progress: RowColorProgress::Shade,
         row_color_percent: RowColorPercent::Halo,
         highlight_task_id: None,
+        dep_emphasis: DepEmphasis::Flat,
+        dep_filter: DepFilter::All,
     };
     let Some(json) = options_json else {
         return Ok(wire);
@@ -444,6 +450,29 @@ fn parse_wire_options(options_json: Option<&str>) -> Result<WireOptions, RenderE
                 }
                 _ => return Err(options_error("highlight_task_id: expected a string")),
             },
+            "dep_emphasis" => {
+                wire.dep_emphasis = match value.as_str() {
+                    Some("flat") => DepEmphasis::Flat,
+                    Some("tiered") => DepEmphasis::Tiered,
+                    _ => {
+                        return Err(options_error(
+                            "dep_emphasis: expected \"flat\" or \"tiered\"",
+                        ))
+                    }
+                }
+            }
+            "dep_filter" => {
+                wire.dep_filter = match value.as_str() {
+                    Some("all") => DepFilter::All,
+                    Some("delayed") => DepFilter::Delayed,
+                    Some("selected") => DepFilter::Selected,
+                    _ => {
+                        return Err(options_error(
+                            "dep_filter: expected \"all\", \"delayed\" or \"selected\"",
+                        ))
+                    }
+                }
+            }
             "row_color_percent" => {
                 wire.row_color_percent = match value.as_str() {
                     Some("halo") => RowColorPercent::Halo,
@@ -622,6 +651,8 @@ impl ResolvedOptions {
             row_color_progress: self.wire.row_color_progress,
             row_color_percent: self.wire.row_color_percent,
             highlight_task_id: self.wire.highlight_task_id.clone(),
+            dep_emphasis: self.wire.dep_emphasis,
+            dep_filter: self.wire.dep_filter,
             ..Default::default()
         }
     }

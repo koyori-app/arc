@@ -420,6 +420,39 @@ pub struct ChartOptions {
     /// the chart does not have, draws every edge alike. See
     /// docs/design/dep-routing.md (3.4).
     pub highlight_task_id: Option<String>,
+    /// How the edges are weighted against each other when no task is
+    /// highlighted. See docs/design/dep-routing.md (3.7).
+    pub dep_emphasis: DepEmphasis,
+    /// Which edges are drawn. See docs/design/dep-routing.md (3.8).
+    pub dep_filter: DepFilter,
+}
+
+/// How the edges are weighted against each other when no task is highlighted
+/// (docs/design/dep-routing.md, 3.7). A highlight weighs over either.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DepEmphasis {
+    /// Every edge at the same weight, as before.
+    #[default]
+    Flat,
+    /// The edges that hold a task up (`delayed`) dark and thick; the other
+    /// open edges faint and thin; done edges as they are.
+    Tiered,
+}
+
+/// Which edges are drawn (docs/design/dep-routing.md, 3.8). The chart's size
+/// and every other layer are the same whichever is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DepFilter {
+    /// Every edge.
+    #[default]
+    All,
+    /// Only the edges in the `delayed` state.
+    Delayed,
+    /// Only the edges of the highlighted task; none when no task the chart has
+    /// is highlighted.
+    Selected,
 }
 
 /// How a bar a task row gives a colour shows its progress. Only rows with a
@@ -621,6 +654,28 @@ pub enum PathSemantic {
     DimmedDependencyArrow,
     /// A `DelayedDependencyArrow` drawn faint.
     DimmedDelayedDependencyArrow,
+    /// An open dependency edge drawn faint at `DEP_MUTED_OPACITY` under the
+    /// tiered weighting (docs/design/dep-routing.md, 3.7). Added last.
+    MutedDependencyArrow,
+}
+
+impl PathSemantic {
+    /// The opacity a backend strokes a path of this semantic at; `None` is
+    /// fully opaque.
+    pub fn stroke_alpha(self) -> Option<f64> {
+        match self {
+            PathSemantic::DimmedDependencyArrow | PathSemantic::DimmedDelayedDependencyArrow => {
+                Some(super::constants::DEP_DIM_OPACITY)
+            }
+            PathSemantic::MutedDependencyArrow => Some(super::constants::DEP_MUTED_OPACITY),
+            _ => None,
+        }
+    }
+
+    /// Whether a path of this semantic is drawn under the other edges.
+    pub fn is_faint_edge(self) -> bool {
+        self.stroke_alpha().is_some()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -16,6 +16,8 @@ import {
 import { resetCanvasElement } from './canvasLifecycle';
 import {
   buildOptionsJson,
+  type DepEmphasis,
+  type DepFilter,
   type PaletteOverrides,
   type ProgressLineMode,
   type RowColorPercent,
@@ -151,6 +153,17 @@ const props = defineProps<{
    * instance from `taskClick`.
    */
   highlightTaskId?: string | null;
+  /**
+   * How the dependency edges are weighted while no task is highlighted:
+   * `'flat'` (the default) alike, `'tiered'` the delayed edges dark and thick
+   * and the other open ones faint and thin.
+   */
+  depEmphasis?: DepEmphasis | null;
+  /**
+   * Which dependency edges are drawn: `'all'` (the default), `'delayed'`, or
+   * `'selected'` (the `highlightTaskId` task's only).
+   */
+  depFilter?: DepFilter | null;
   /** Render backend — default `svg` preserves existing DOM projection. */
   backend?: 'svg' | 'canvas';
   /** Override auto-detected device tier (VRT / Storybook should pin this). */
@@ -358,6 +371,8 @@ function chartOptionsJson(scroll: { scroll_y: number; client_height: number } | 
     rowColorProgress: props.rowColorProgress,
     rowColorPercent: props.rowColorPercent,
     highlightTaskId: props.highlightTaskId,
+    depEmphasis: props.depEmphasis,
+    depFilter: props.depFilter,
   });
 }
 

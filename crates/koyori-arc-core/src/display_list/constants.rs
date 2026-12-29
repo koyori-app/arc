@@ -172,3 +172,9 @@ pub const DEP_TRUNK_GAP_PX: f64 = 4.0;
 pub const DEP_HIGHLIGHT_WIDTH_PX: f64 = 2.5;
 /// The opacity of an edge of a task other than the highlighted one.
 pub const DEP_DIM_OPACITY: f64 = 0.25;
+/// Under the tiered weighting (docs/design/dep-routing.md, 3.7): the opacity
+/// and width of an open edge that holds nothing up, and the width of one that
+/// does (`delayed`).
+pub const DEP_MUTED_OPACITY: f64 = 0.6;
+pub const DEP_MUTED_WIDTH_PX: f64 = 1.0;
+pub const DEP_ALERT_WIDTH_PX: f64 = 2.0;

@@ -454,6 +454,77 @@ export const DenseDependenciesClickToHighlight: Story = {
   }),
 };
 
+// Many edges round their rows: the blocked tasks start before their blocker
+// ends, as tasks planned side by side do. The edges of one blocker share one
+// trunk, and each turns off at its row's border back to the bar's head
+// (docs/design/dep-routing.md, 3.6).
+const detourTasks: GanttTask[] = [
+  { id: 'w0', title: 'Plan', progress_pct: 60, start: '2026-06-01', end: '2026-06-12' },
+  { id: 'w1', title: 'Review', progress_pct: 20, start: '2026-06-04', end: '2026-06-12' },
+  { id: 'w2', title: 'API', progress_pct: 40, start: '2026-06-02', end: '2026-06-08' },
+  { id: 'w3', title: 'Schema', progress_pct: 100, start: '2026-06-03', end: '2026-06-06' },
+  { id: 'w4', title: 'UI', progress_pct: 10, start: '2026-06-04', end: '2026-06-10' },
+  { id: 'w5', title: 'Docs', progress_pct: 0, start: '2026-06-05', end: '2026-06-09' },
+  { id: 'w6', title: 'QA', progress_pct: 0, start: '2026-06-07', end: '2026-06-11' },
+  { id: 'w7', title: 'Ops', progress_pct: 0, start: '2026-06-08', end: '2026-06-11' },
+  { id: 'w8', title: 'Release', progress_pct: 0, start: '2026-06-13', end: '2026-06-15' },
+];
+const detourDeps: GanttDep[] = [
+  { blocker_task_id: 'w0', blocked_task_id: 'w2', state: 'normal' },
+  { blocker_task_id: 'w0', blocked_task_id: 'w3', state: 'normal' },
+  { blocker_task_id: 'w0', blocked_task_id: 'w4', state: 'delayed', note: 'Plan 待ち' },
+  { blocker_task_id: 'w0', blocked_task_id: 'w5', state: 'normal' },
+  { blocker_task_id: 'w0', blocked_task_id: 'w8', state: 'normal' },
+  { blocker_task_id: 'w1', blocked_task_id: 'w6', state: 'normal' },
+  { blocker_task_id: 'w1', blocked_task_id: 'w7', state: 'normal' },
+  { blocker_task_id: 'w3', blocked_task_id: 'w5', state: 'done' },
+];
+const detourRows = detourTasks.map((t) => ({ kind: 'task' as const, task_id: t.id }));
+
+export const DetourDependencies: Story = {
+  args: {
+    ...vrtArgs,
+    tasks: detourTasks,
+    deps: detourDeps,
+    rows: detourRows,
+    today: '2026-06-06',
+    scale: 'day',
+    pxPerDay: 32,
+    headerHeight: 48,
+    legend: 'hidden',
+  },
+  render: Default.render,
+};
+
+export const DetourDependenciesCanvas: Story = {
+  args: { ...DetourDependencies.args, backend: 'canvas' },
+  render: Default.render,
+};
+
+// The tiered weighting: the delayed edge dark and thick, the other open edges
+// faint and thin, the done edge as it is (docs/design/dep-routing.md, 3.7).
+export const DetourDependenciesTiered: Story = {
+  args: { ...DetourDependencies.args, depEmphasis: 'tiered' },
+  render: Default.render,
+};
+
+export const DetourDependenciesTieredCanvas: Story = {
+  args: { ...DetourDependenciesTiered.args, backend: 'canvas' },
+  render: Default.render,
+};
+
+// Only the delayed edges (docs/design/dep-routing.md, 3.8).
+export const DetourDependenciesDelayedOnly: Story = {
+  args: { ...DetourDependenciesTiered.args, depFilter: 'delayed' },
+  render: Default.render,
+};
+
+// Only the highlighted task's edges.
+export const DetourDependenciesSelectedOnly: Story = {
+  args: { ...DetourDependencies.args, depFilter: 'selected', highlightTaskId: 'w0' },
+  render: Default.render,
+};
+
 // Bars in the colours a caller's rows give them, such as each task's status
 // colour: pale (white, yellow), dark (navy) and a token, one row warned. Each
 // bar keeps an outline in its state's colour, and the label inside reads over
