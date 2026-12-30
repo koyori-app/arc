@@ -91,7 +91,63 @@ pub fn build_display_list_with_rows(
     // The legend's width does not depend on how many days there are, so a short
     // span would otherwise leave it running past the right edge of the viewBox.
     let legend = (legend_mode == LegendMode::Shown).then(legend_layout);
-    let chart_w = chart_width_for(&graph.tasks, &graph.deps, rows, epoch, options);
+    let row_window = plan.window(scroll_viewport);
+
+    // The styled edges are built once: their right edges hold up the chart's
+    // width (every edge, whatever the filter or the window), and the drawn
+    // ones are bundled into the edge layers (`dependency_layers`).
+    let (task_map, row_map) = task_maps(&graph.tasks, &plan);
+    let link_ctx = LinkContext {
+        plan: &plan,
+        axis: &axis,
+        epoch,
+        bar_h,
+        view_days,
+        days_right,
+        row_window,
+    };
+    // A highlighted task the chart does not show highlights nothing: one the
+    // tasks do not have, and one the rows leave out. Read off the rows as laid
+    // out, before the row window cuts them, so scrolling does not change it.
+    let highlight = options
+        .highlight_task_id
+        .as_deref()
+        .filter(|id| row_map.contains_key(id));
+    let edge_style = EdgeStyle {
+        highlight,
+        emphasis: options.dep_emphasis,
+        filter: options.dep_filter,
+    };
+    let styled_links: Vec<Option<StyledLink>> = graph
+        .deps
+        .iter()
+        .map(|dep| {
+            dep.is_styled()
+                .then(|| {
+                    styled_link(
+                        &link_ctx,
+                        dep,
+                        Emphasis::of(dep, edge_style),
+                        &task_map,
+                        &row_map,
+                    )
+                })
+                .flatten()
+        })
+        .collect();
+    let links_right = styled_links
+        .iter()
+        .flatten()
+        .map(|link| link.right)
+        .fold(0.0, f64::max);
+    let chart_w = chart_width_with(
+        &graph.tasks,
+        &graph.deps,
+        rows,
+        epoch,
+        options,
+        Some(links_right),
+    );
     let chart_h = chart_height_of(&plan, legend_mode);
 
     let viewport = Viewport {
@@ -101,8 +157,6 @@ pub fn build_display_list_with_rows(
         header_height: header_h,
         row_height: plan.row_h,
     };
-
-    let row_window = plan.window(scroll_viewport);
 
     let mut layers = Vec::new();
     let mut task_bboxes = Vec::new();
@@ -557,33 +611,18 @@ pub fn build_display_list_with_rows(
     });
 
     // Dependencies layer
-    let (task_map, row_map) = task_maps(&graph.tasks, &plan);
-    let link_ctx = LinkContext {
-        plan: &plan,
-        axis: &axis,
-        epoch,
-        bar_h,
-        view_days,
-        days_right,
-        row_window,
-    };
-    // A highlighted task the chart does not show highlights nothing: one the
-    // tasks do not have, and one the rows leave out. Read off the rows as laid
-    // out, before the row window cuts them, so scrolling does not change it.
-    let highlight = options
-        .highlight_task_id
-        .as_deref()
-        .filter(|id| row_map.contains_key(id));
-    let edge_style = EdgeStyle {
-        highlight,
-        emphasis: options.dep_emphasis,
-        filter: options.dep_filter,
-    };
     let DependencyLayers {
         plain: dep_prims,
         links: link_prims,
         labels: link_labels,
-    } = dependency_layers(&link_ctx, &graph.deps, &task_map, &row_map, edge_style);
+    } = dependency_layers(
+        &link_ctx,
+        &graph.deps,
+        styled_links,
+        &task_map,
+        &row_map,
+        edge_style,
+    );
     note_prims.extend(link_labels);
     // A faint plain edge goes under every strong edge (docs/design/dep-routing.md,
     // 3.4): the plain edges are drawn over the bars and the styled ones under
@@ -842,6 +881,19 @@ pub(crate) fn chart_width_for(
     epoch: NaiveDate,
     options: &ChartOptions,
 ) -> f64 {
+    chart_width_with(tasks, deps, rows, epoch, options, None)
+}
+
+/// `chart_width_for`, with the right edge of the styled edges when the caller
+/// has built them already (`links_right`); `None` builds them here.
+fn chart_width_with(
+    tasks: &[GanttTask],
+    deps: &[GanttDep],
+    rows: Option<&[GanttRow]>,
+    epoch: NaiveDate,
+    options: &ChartOptions,
+    links_right: Option<f64>,
+) -> f64 {
     let epoch = chart_epoch(epoch, deps, options);
     let axis = XAxis::of(options);
     let label_w = axis.label_w;
@@ -890,7 +942,16 @@ pub(crate) fn chart_width_for(
             tasks, rows, epoch, &axis, view_days, bar_h,
         ))
         .max(dep_notes_right_edge(
-            tasks, deps, rows, epoch, &axis, view_days, bar_h, options, total_days,
+            tasks,
+            deps,
+            rows,
+            epoch,
+            &axis,
+            view_days,
+            bar_h,
+            options,
+            total_days,
+            links_right,
         ))
 }
 
@@ -1030,12 +1091,15 @@ fn dep_notes_right_edge(
     bar_h: f64,
     options: &ChartOptions,
     total_days: i64,
+    links_right: Option<f64>,
 ) -> f64 {
     let notes = dep_notes(tasks, deps, rows, epoch, axis, view_days, bar_h)
         .iter()
         .map(|n| text_right_edge(n.x, None, n.text, GRID_LABEL_FONT_PX, None))
         .fold(0.0, f64::max);
-    let links = if deps.iter().any(GanttDep::is_styled) {
+    let links = if let Some(right) = links_right {
+        right
+    } else if deps.iter().any(GanttDep::is_styled) {
         let plan = RowPlan::new(tasks, deps, rows, options);
         let (task_map, row_map) = task_maps(tasks, &plan);
         let ctx = LinkContext {
@@ -1098,6 +1162,7 @@ impl EdgeStyle<'_> {
 fn dependency_layers(
     ctx: &LinkContext,
     deps: &[GanttDep],
+    styled_links: Vec<Option<StyledLink>>,
     task_map: &HashMap<&str, &GanttTask>,
     row_map: &HashMap<&str, usize>,
     style: EdgeStyle,
@@ -1115,10 +1180,14 @@ fn dependency_layers(
     let mut dep_prims = Vec::new();
     let mut links = Vec::new();
     let mut labels = Vec::new();
-    for dep in deps.iter().filter(|dep| style.draws(dep)) {
+    for (dep, styled) in deps.iter().zip(styled_links) {
+        if !style.draws(dep) {
+            continue;
+        }
         let emphasis = Emphasis::of(dep, style);
         if dep.is_styled() {
-            if let Some(mut link) = styled_link(ctx, dep, emphasis, task_map, row_map) {
+            // Built once by the caller with this emphasis (`build_display_list_with_rows`)
+            if let Some(mut link) = styled {
                 if link.visible {
                     labels.append(&mut link.labels);
                 }
@@ -1683,7 +1752,12 @@ fn bundle_links(links: Vec<StyledLink>) -> Vec<Primitive> {
         at: usize,
     }
     let mut singles: Vec<(usize, Primitive)> = Vec::new();
+    // The bundles in the order their first edges came in, and where each key's
+    // bundle is in that list. The map only finds a bundle; the order is the
+    // list's, so the output does not follow the map's order.
     let mut bundles: Vec<Bundle> = Vec::new();
+    let mut bundle_of: HashMap<(TrunkFrom, bool, ColorId, PathSemantic, u64), usize> =
+        HashMap::new();
     for (at, link) in links.into_iter().enumerate() {
         let visible = link.visible;
         let Primitive::Path(path) = &link.path else {
@@ -1705,17 +1779,20 @@ fn bundle_links(links: Vec<StyledLink>) -> Vec<Primitive> {
             path.semantic,
             path.stroke_width.to_bits(),
         );
-        match bundles.iter_mut().find(|bundle| bundle.key == key) {
-            Some(bundle) => bundle.branches.push((b, link.path, visible)),
-            None => bundles.push(Bundle {
-                key,
-                stroke: path.stroke,
-                width: path.stroke_width,
-                semantic: path.semantic,
-                x: b.x,
-                at,
-                branches: vec![(b, link.path, visible)],
-            }),
+        match bundle_of.get(&key) {
+            Some(&i) => bundles[i].branches.push((b, link.path, visible)),
+            None => {
+                bundle_of.insert(key, bundles.len());
+                bundles.push(Bundle {
+                    key,
+                    stroke: path.stroke,
+                    width: path.stroke_width,
+                    semantic: path.semantic,
+                    x: b.x,
+                    at,
+                    branches: vec![(b, link.path, visible)],
+                });
+            }
         }
     }
 
@@ -1738,7 +1815,14 @@ fn bundle_links(links: Vec<StyledLink>) -> Vec<Primitive> {
             .cmp(&slot_of(fb))
             .then(bundles[b].x.total_cmp(&bundles[a].x))
     });
-    let mut placed: Vec<(f64, (f64, f64))> = Vec::new();
+    // The trunks placed so far, by the column of `DEP_TRUNK_GAP_PX` their x
+    // falls in. A trunk closer than the gap to `x` falls in `x`'s column or
+    // the one either side, so these three are all a clash has to look at; the
+    // answer is the same as looking at every trunk placed.
+    let column = |x: f64| (x / DEP_TRUNK_GAP_PX).floor() as i64;
+    // In each column, the x of each trunk placed and the rows it runs over.
+    type Column = Vec<(f64, (f64, f64))>;
+    let mut placed: HashMap<i64, Column> = HashMap::new();
     for &i in &order {
         let (lo, hi) = span(&bundles[i]);
         let first = bundles[i].branches[0].0;
@@ -1753,8 +1837,13 @@ fn bundle_links(links: Vec<StyledLink>) -> Vec<Primitive> {
             TrunkFrom::Point(..) => DEP_TRUNK_GAP_PX,
         };
         let clash = |x: f64| {
-            placed.iter().any(|&(px, (plo, phi))| {
-                (x - px).abs() < DEP_TRUNK_GAP_PX && lo <= phi && plo <= hi
+            let c = column(x);
+            (c - 1..=c + 1).any(|c| {
+                placed.get(&c).is_some_and(|trunks| {
+                    trunks.iter().any(|&(px, (plo, phi))| {
+                        (x - px).abs() < DEP_TRUNK_GAP_PX && lo <= phi && plo <= hi
+                    })
+                })
             })
         };
         let mut x = first.x;
@@ -1767,7 +1856,7 @@ fn bundle_links(links: Vec<StyledLink>) -> Vec<Primitive> {
             x = next;
         }
         bundles[i].x = x;
-        placed.push((x, (lo, hi)));
+        placed.entry(column(x)).or_default().push((x, (lo, hi)));
     }
 
     let mut out = singles;

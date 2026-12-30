@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 pub type Coord = f64;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ColorId {
     BarBg,
     TierLow,
@@ -639,7 +639,7 @@ pub struct PathPrim {
     pub semantic: PathSemantic,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum PathSemantic {
     DependencyArrow,
     /// The outline of a bar whose task row gives a state.
