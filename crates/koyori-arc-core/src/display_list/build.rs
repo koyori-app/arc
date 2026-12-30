@@ -567,27 +567,36 @@ pub fn build_display_list_with_rows(
         days_right,
         row_window,
     };
-    // A highlighted task the chart does not have highlights nothing.
+    // A highlighted task the chart does not show highlights nothing: one the
+    // tasks do not have, and one the rows leave out. Read off the rows as laid
+    // out, before the row window cuts them, so scrolling does not change it.
     let highlight = options
         .highlight_task_id
         .as_deref()
-        .filter(|id| graph.tasks.iter().any(|t| t.id == *id));
+        .filter(|id| row_map.contains_key(id));
+    let edge_style = EdgeStyle {
+        highlight,
+        emphasis: options.dep_emphasis,
+        filter: options.dep_filter,
+    };
     let DependencyLayers {
         plain: dep_prims,
         links: link_prims,
         labels: link_labels,
-    } = dependency_layers(
-        &link_ctx,
-        &graph.deps,
-        &task_map,
-        &row_map,
-        EdgeStyle {
-            highlight,
-            emphasis: options.dep_emphasis,
-            filter: options.dep_filter,
-        },
-    );
+    } = dependency_layers(&link_ctx, &graph.deps, &task_map, &row_map, edge_style);
     note_prims.extend(link_labels);
+    // A faint plain edge goes under every strong edge (docs/design/dep-routing.md,
+    // 3.4): the plain edges are drawn over the bars and the styled ones under
+    // them, so with a styled edge to draw over, the faint plain edges move to
+    // the front of the styled edges' layer.
+    let (faint_plain, dep_prims): (Vec<Primitive>, Vec<Primitive>) = if link_prims.is_empty() {
+        (Vec::new(), dep_prims)
+    } else {
+        dep_prims
+            .into_iter()
+            .partition(|p| matches!(p, Primitive::Path(path) if path.semantic.is_faint_edge()))
+    };
+    let link_prims: Vec<Primitive> = faint_plain.into_iter().chain(link_prims).collect();
     layers.push(Layer {
         kind: LayerKind::Dependencies,
         primitives: dep_prims,
@@ -608,9 +617,17 @@ pub fn build_display_list_with_rows(
         );
     }
     // The notes of styled edges, right of the blocked bar after its own note.
+    // Only the drawn edges' notes are drawn (docs/design/dep-routing.md, 3.8);
+    // the chart's width reads every note, so it does not change with the filter.
+    let drawn_deps: Vec<GanttDep> = graph
+        .deps
+        .iter()
+        .filter(|dep| edge_style.draws(dep))
+        .cloned()
+        .collect();
     for n in dep_notes(
         &graph.tasks,
-        &graph.deps,
+        &drawn_deps,
         rows,
         epoch,
         &axis,
@@ -1102,7 +1119,9 @@ fn dependency_layers(
         let emphasis = Emphasis::of(dep, style);
         if dep.is_styled() {
             if let Some(mut link) = styled_link(ctx, dep, emphasis, task_map, row_map) {
-                labels.append(&mut link.labels);
+                if link.visible {
+                    labels.append(&mut link.labels);
+                }
                 links.push(link);
             }
             continue;
@@ -1213,6 +1232,9 @@ struct StyledLink {
     /// back to the bar's head; `None` for every other shape, which is drawn on
     /// its own (docs/design/dep-routing.md, 3.1 and 3.6).
     branch: Option<LinkBranch>,
+    /// Whether the edge touches the row window. Every edge places the trunks
+    /// (so a trunk keeps its x as the chart scrolls); only these are drawn.
+    visible: bool,
 }
 
 /// Where a styled edge leaves its blocker, for bundling: the blocker's slot,
@@ -1382,7 +1404,7 @@ fn styled_link(
         (Some(a), None) | (None, Some(a)) => row_in_window(a, ctx.row_window),
         (None, None) => false,
     };
-    if !in_window || (from_slot.is_some() && from_slot == to_slot) {
+    if from_slot.is_some() && from_slot == to_slot {
         return None;
     }
     let slot_mid = |slot: usize| {
@@ -1490,17 +1512,19 @@ fn styled_link(
                     (*left + DEP_EXIT_INSET_PX.min((*right - *left) / 2.0)).min(sx),
                     sx,
                 )),
+                // A point's trunk moves right inside its day.
                 LinkEnd::Point { x, .. } => Some((
                     TrunkFrom::Point(from_slot, x.to_bits()),
                     sx,
-                    (*x + ctx.axis.px_per_day)
-                        .min(ex - DEP_EXIT_INSET_PX)
-                        .max(sx),
+                    (*x + ctx.axis.px_per_day).max(sx),
                 )),
                 LinkEnd::Edge { .. } => None,
             };
             let (trunk_from, min_x, max_x) = trunk_from_and_range(&from)?;
             let points = if ex - DEP_EXIT_INSET_PX >= sx {
+                // A branch straight in keeps its trunk short of the blocked
+                // bar's head; a branch round the border turns back anyway.
+                let max_x = max_x.min(ex - DEP_EXIT_INSET_PX).max(sx);
                 branch = Some(LinkBranch {
                     from: trunk_from,
                     x: sx,
@@ -1564,6 +1588,7 @@ fn styled_link(
         labels,
         right,
         branch,
+        visible: in_window,
     })
 }
 
@@ -1642,13 +1667,17 @@ impl Emphasis {
 /// their rows; a trunk that runs over another blocker's moves aside
 /// (docs/design/dep-routing.md, 3.1 and 3.2). Dimmed paths come first, under
 /// the rest.
+///
+/// The trunks are placed from every edge, in the row window or not, so a
+/// trunk keeps its x as the chart scrolls; then only the edges in the window
+/// are drawn, a bundle with its trunk and the branches in the window.
 fn bundle_links(links: Vec<StyledLink>) -> Vec<Primitive> {
     struct Bundle {
         key: (TrunkFrom, bool, ColorId, PathSemantic, u64),
         stroke: ColorId,
         width: f64,
         semantic: PathSemantic,
-        branches: Vec<(LinkBranch, Primitive)>,
+        branches: Vec<(LinkBranch, Primitive, bool)>,
         x: f64,
         /// Where the bundle's first edge came in the chart's order.
         at: usize,
@@ -1656,12 +1685,17 @@ fn bundle_links(links: Vec<StyledLink>) -> Vec<Primitive> {
     let mut singles: Vec<(usize, Primitive)> = Vec::new();
     let mut bundles: Vec<Bundle> = Vec::new();
     for (at, link) in links.into_iter().enumerate() {
+        let visible = link.visible;
         let Primitive::Path(path) = &link.path else {
-            singles.push((at, link.path));
+            if visible {
+                singles.push((at, link.path));
+            }
             continue;
         };
         let Some(b) = link.branch else {
-            singles.push((at, link.path));
+            if visible {
+                singles.push((at, link.path));
+            }
             continue;
         };
         let key = (
@@ -1672,7 +1706,7 @@ fn bundle_links(links: Vec<StyledLink>) -> Vec<Primitive> {
             path.stroke_width.to_bits(),
         );
         match bundles.iter_mut().find(|bundle| bundle.key == key) {
-            Some(bundle) => bundle.branches.push((b, link.path)),
+            Some(bundle) => bundle.branches.push((b, link.path, visible)),
             None => bundles.push(Bundle {
                 key,
                 stroke: path.stroke,
@@ -1680,7 +1714,7 @@ fn bundle_links(links: Vec<StyledLink>) -> Vec<Primitive> {
                 semantic: path.semantic,
                 x: b.x,
                 at,
-                branches: vec![(b, link.path)],
+                branches: vec![(b, link.path, visible)],
             }),
         }
     }
@@ -1689,7 +1723,7 @@ fn bundle_links(links: Vec<StyledLink>) -> Vec<Primitive> {
     // on one row the trunk furthest right first.
     let span = |bundle: &Bundle| {
         let y = bundle.branches[0].0.y;
-        bundle.branches.iter().fold((y, y), |(lo, hi), (b, _)| {
+        bundle.branches.iter().fold((y, y), |(lo, hi), (b, _, _)| {
             let far = b.trunk_end();
             (lo.min(far), hi.max(far))
         })
@@ -1711,7 +1745,7 @@ fn bundle_links(links: Vec<StyledLink>) -> Vec<Primitive> {
         let (min_x, max_x) = bundles[i]
             .branches
             .iter()
-            .fold((first.min_x, first.max_x), |(a, b), (br, _)| {
+            .fold((first.min_x, first.max_x), |(a, b), (br, _, _)| {
                 (a.max(br.min_x), b.min(br.max_x))
             });
         let step = match first.from {
@@ -1741,12 +1775,27 @@ fn bundle_links(links: Vec<StyledLink>) -> Vec<Primitive> {
         let moved = bundle.x != bundle.branches[0].0.x;
         let at = bundle.at;
         if bundle.branches.len() == 1 && !moved {
-            out.extend(bundle.branches.into_iter().map(|(_, path)| (at, path)));
+            out.extend(
+                bundle
+                    .branches
+                    .into_iter()
+                    .filter(|(_, _, visible)| *visible)
+                    .map(|(_, path, _)| (at, path)),
+            );
+            continue;
+        }
+        let shown: Vec<LinkBranch> = bundle
+            .branches
+            .iter()
+            .filter(|(_, _, visible)| *visible)
+            .map(|(b, _, _)| *b)
+            .collect();
+        if shown.is_empty() {
             continue;
         }
         let x = bundle.x;
-        let d = if bundle.branches.len() == 1 {
-            let b = bundle.branches[0].0;
+        let d = if shown.len() == 1 {
+            let b = shown[0];
             match b.turn {
                 None => link_d(&[(x, b.y), (x, b.ey), (b.ex, b.ey)], true),
                 Some((border, back)) => link_d(
@@ -1761,10 +1810,7 @@ fn bundle_links(links: Vec<StyledLink>) -> Vec<Primitive> {
                 ),
             }
         } else {
-            trunk_d(
-                x,
-                &bundle.branches.iter().map(|(b, _)| *b).collect::<Vec<_>>(),
-            )
+            trunk_d(x, &shown)
         };
         out.push((
             at,
