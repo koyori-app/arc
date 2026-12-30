@@ -611,8 +611,19 @@ pub fn build_display_list_with_rows(
     });
 
     // Dependencies layer
+    // Whether a styled edge drawn at full strength is drawn: a highlighted
+    // edge, or any styled edge the weighting leaves opaque. Read off every
+    // styled edge the filter draws, before the row window cuts them, so
+    // scrolling does not change which layer a faint plain edge is on.
+    let opaque_styled = graph.deps.iter().zip(&styled_links).any(|(dep, link)| {
+        edge_style.draws(dep)
+            && link.as_ref().is_some_and(
+                |link| matches!(&link.path, Primitive::Path(path) if !path.semantic.is_faint_edge()),
+            )
+    });
     let DependencyLayers {
         plain: dep_prims,
+        plain_to_milestone,
         links: link_prims,
         labels: link_labels,
     } = dependency_layers(
@@ -624,17 +635,23 @@ pub fn build_display_list_with_rows(
         edge_style,
     );
     note_prims.extend(link_labels);
-    // A faint plain edge goes under every strong edge (docs/design/dep-routing.md,
+    // A faint plain edge goes under every opaque edge (docs/design/dep-routing.md,
     // 3.4): the plain edges are drawn over the bars and the styled ones under
-    // them, so with a styled edge to draw over, the faint plain edges move to
-    // the front of the styled edges' layer.
-    let (faint_plain, dep_prims): (Vec<Primitive>, Vec<Primitive>) = if link_prims.is_empty() {
-        (Vec::new(), dep_prims)
-    } else {
-        dep_prims
-            .into_iter()
-            .partition(|p| matches!(p, Primitive::Path(path) if path.semantic.is_faint_edge()))
-    };
+    // them, so with an opaque styled edge to draw over, the faint plain edges
+    // move to the front of the styled edges' layer. One that ends at a
+    // milestone stays over the bars: its arrow head points into the diamond,
+    // which would hide it.
+    let mut faint_plain = Vec::new();
+    let mut kept = Vec::new();
+    for (prim, to_milestone) in dep_prims.into_iter().zip(plain_to_milestone) {
+        let faint = matches!(&prim, Primitive::Path(path) if path.semantic.is_faint_edge());
+        if opaque_styled && faint && !to_milestone {
+            faint_plain.push(prim);
+        } else {
+            kept.push(prim);
+        }
+    }
+    let dep_prims = kept;
     let link_prims: Vec<Primitive> = faint_plain.into_iter().chain(link_prims).collect();
     layers.push(Layer {
         kind: LayerKind::Dependencies,
@@ -1133,6 +1150,9 @@ fn dep_notes_right_edge(
 /// rebuilding these alone (docs/design/dep-routing.md, 3.5).
 struct DependencyLayers {
     plain: Vec<Primitive>,
+    /// For each plain edge, whether it ends at a milestone (a task without a
+    /// bar, drawn as a diamond over its arrow head).
+    plain_to_milestone: Vec<bool>,
     links: Vec<Primitive>,
     labels: Vec<Primitive>,
 }
@@ -1274,17 +1294,24 @@ fn dependency_layers(
             )
         };
 
-        dep_prims.push(Primitive::Path(PathPrim {
-            d: path,
-            stroke: ColorId::Dep,
-            stroke_width: emphasis.width(),
-            semantic: emphasis.semantic(false),
-        }));
+        dep_prims.push((
+            Primitive::Path(PathPrim {
+                d: path,
+                stroke: ColorId::Dep,
+                stroke_width: emphasis.width(),
+                semantic: emphasis.semantic(false),
+            }),
+            is_zero_duration(to_t),
+        ));
     }
     // Faint plain edges under the rest.
-    dep_prims.sort_by_key(|p| !matches!(p, Primitive::Path(path) if path.semantic.is_faint_edge()));
+    dep_prims
+        .sort_by_key(|(p, _)| !matches!(p, Primitive::Path(path) if path.semantic.is_faint_edge()));
+    let (dep_prims, plain_to_milestone): (Vec<Primitive>, Vec<bool>) =
+        dep_prims.into_iter().unzip();
     DependencyLayers {
         plain: dep_prims,
+        plain_to_milestone,
         links: bundle_links(links),
         labels,
     }
