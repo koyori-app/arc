@@ -623,12 +623,13 @@ pub fn build_display_list_with_rows(
     });
     let DependencyLayers {
         plain: dep_prims,
-        plain_to_milestone,
+        plain_barless_end,
         links: link_prims,
         labels: link_labels,
     } = dependency_layers(
         &link_ctx,
         &graph.deps,
+        rows,
         styled_links,
         &task_map,
         &row_map,
@@ -638,20 +639,35 @@ pub fn build_display_list_with_rows(
     // A faint plain edge goes under every opaque edge (docs/design/dep-routing.md,
     // 3.4): the plain edges are drawn over the bars and the styled ones under
     // them, so with an opaque styled edge to draw over, the faint plain edges
-    // move to the front of the styled edges' layer. One that ends at a
-    // milestone stays over the bars: its arrow head points into the diamond,
-    // which would hide it.
+    // move to the front of the styled edges' layer. An edge into a task
+    // without a bar (a milestone's diamond, a `point` row's dot) would have
+    // its head hidden under the mark there; its line moves all the same, and
+    // its head (the last short run and the arrow) stays over the bars, first
+    // in that layer, so every opaque edge drawn there comes after it.
     let mut faint_plain = Vec::new();
+    let mut faint_heads = Vec::new();
     let mut kept = Vec::new();
-    for (prim, to_milestone) in dep_prims.into_iter().zip(plain_to_milestone) {
+    for (prim, end) in dep_prims.into_iter().zip(plain_barless_end) {
         let faint = matches!(&prim, Primitive::Path(path) if path.semantic.is_faint_edge());
-        if opaque_styled && faint && !to_milestone {
-            faint_plain.push(prim);
-        } else {
+        if !(opaque_styled && faint) {
             kept.push(prim);
+            continue;
+        }
+        match (end, &prim) {
+            (Some(end), Primitive::Path(path)) => {
+                faint_plain.push(Primitive::Path(PathPrim {
+                    d: end.line_d(),
+                    ..path.clone()
+                }));
+                faint_heads.push(Primitive::Path(PathPrim {
+                    d: end.head_d(),
+                    ..path.clone()
+                }));
+            }
+            _ => faint_plain.push(prim),
         }
     }
-    let dep_prims = kept;
+    let dep_prims: Vec<Primitive> = faint_heads.into_iter().chain(kept).collect();
     let link_prims: Vec<Primitive> = faint_plain.into_iter().chain(link_prims).collect();
     layers.push(Layer {
         kind: LayerKind::Dependencies,
@@ -1150,11 +1166,47 @@ fn dep_notes_right_edge(
 /// rebuilding these alone (docs/design/dep-routing.md, 3.5).
 struct DependencyLayers {
     plain: Vec<Primitive>,
-    /// For each plain edge, whether it ends at a milestone (a task without a
-    /// bar, drawn as a diamond over its arrow head).
-    plain_to_milestone: Vec<bool>,
+    /// For each plain edge, its end when the blocked task has no bar (a
+    /// milestone's diamond or a `point` row's dot, drawn over its arrow head);
+    /// `None` for an edge into a bar.
+    plain_barless_end: Vec<Option<PlainEnd>>,
     links: Vec<Primitive>,
     labels: Vec<Primitive>,
+}
+
+/// The end of a plain edge into a task without a bar, so the edge can be split
+/// into its line and its head (docs/design/dep-routing.md, 3.4): `prefix` is
+/// the path up to the start of the last straight run, which runs right from
+/// `run_x` to the tip at `(end_x, end_y)`.
+#[derive(Debug, Clone)]
+struct PlainEnd {
+    prefix: String,
+    run_x: f64,
+    end_x: f64,
+    end_y: f64,
+}
+
+impl PlainEnd {
+    /// Where the line stops and the head starts: an arrow head back from the
+    /// tip, or the start of the last run if that is nearer.
+    fn cut_x(&self) -> f64 {
+        (self.end_x - ARROW_HEAD).max(self.run_x)
+    }
+
+    /// The line without its head, ending where the head starts.
+    fn line_d(&self) -> String {
+        format!("{} L {} {}", self.prefix, self.cut_x(), self.end_y)
+    }
+
+    /// The head: the last short run from where the line stops, and the arrow.
+    /// The two meet end to end, so nothing is drawn twice.
+    fn head_d(&self) -> String {
+        let (end_x, end_y) = (self.end_x, self.end_y);
+        format!(
+            "M {} {end_y} L {end_x} {end_y} m -{ARROW_HEAD} -{ARROW_HEAD} l {ARROW_HEAD} {ARROW_HEAD} l -{ARROW_HEAD} {ARROW_HEAD}",
+            self.cut_x()
+        )
+    }
 }
 
 /// What decides which edges are drawn and how strong: the highlighted task
@@ -1182,6 +1234,7 @@ impl EdgeStyle<'_> {
 fn dependency_layers(
     ctx: &LinkContext,
     deps: &[GanttDep],
+    rows: Option<&[GanttRow]>,
     styled_links: Vec<Option<StyledLink>>,
     task_map: &HashMap<&str, &GanttTask>,
     row_map: &HashMap<&str, usize>,
@@ -1277,8 +1330,13 @@ fn dependency_layers(
             let left = (to_x - ROW_PADDING).max(curve.max(ARROW_HEAD));
             let end_x = end_x.max(left);
             let neg_curve = -curve;
-            format!(
-                "M {start_x} {start_y} v {down_1} a {curve} {curve} 0 0 1 {neg_curve} {curve} H {left} a {curve} {curve} 0 0 {clockwise} {neg_curve} {curve_y} V {down_2} a {curve} {curve} 0 0 {clockwise} {curve} {curve_y} L {end_x} {end_y} m -{ARROW_HEAD} -{ARROW_HEAD} l {ARROW_HEAD} {ARROW_HEAD} l -{ARROW_HEAD} {ARROW_HEAD}"
+            (
+                format!(
+                    "M {start_x} {start_y} v {down_1} a {curve} {curve} 0 0 1 {neg_curve} {curve} H {left} a {curve} {curve} 0 0 {clockwise} {neg_curve} {curve_y} V {down_2} a {curve} {curve} 0 0 {clockwise} {curve} {curve_y}"
+                ),
+                // After the last turn the route runs right from `left`.
+                left,
+                end_x,
             )
         } else {
             if end_x < start_x + curve {
@@ -1289,10 +1347,28 @@ fn dependency_layers(
             } else {
                 end_y - curve
             };
-            format!(
-                "M {start_x} {start_y} V {offset} a {curve} {curve} 0 0 {clockwise} {curve} {curve_y} L {end_x} {end_y} m -{ARROW_HEAD} -{ARROW_HEAD} l {ARROW_HEAD} {ARROW_HEAD} l -{ARROW_HEAD} {ARROW_HEAD}"
+            (
+                format!(
+                    "M {start_x} {start_y} V {offset} a {curve} {curve} 0 0 {clockwise} {curve} {curve_y}"
+                ),
+                start_x + curve,
+                end_x,
             )
         };
+        let (prefix, run_x, end_x) = path;
+        let path = format!(
+            "{prefix} L {end_x} {end_y} m -{ARROW_HEAD} -{ARROW_HEAD} l {ARROW_HEAD} {ARROW_HEAD} l -{ARROW_HEAD} {ARROW_HEAD}"
+        );
+        // A milestone (a diamond) or a `point` row (a dot) has no bar: the
+        // mark is drawn over the edge's head.
+        let barless = is_zero_duration(to_t)
+            || task_row_of(rows, to_slot).is_some_and(|row| row.shape == BarShape::Point);
+        let end = barless.then_some(PlainEnd {
+            prefix,
+            run_x,
+            end_x,
+            end_y,
+        });
 
         dep_prims.push((
             Primitive::Path(PathPrim {
@@ -1301,17 +1377,17 @@ fn dependency_layers(
                 stroke_width: emphasis.width(),
                 semantic: emphasis.semantic(false),
             }),
-            is_zero_duration(to_t),
+            end,
         ));
     }
     // Faint plain edges under the rest.
     dep_prims
         .sort_by_key(|(p, _)| !matches!(p, Primitive::Path(path) if path.semantic.is_faint_edge()));
-    let (dep_prims, plain_to_milestone): (Vec<Primitive>, Vec<bool>) =
+    let (dep_prims, plain_barless_end): (Vec<Primitive>, Vec<Option<PlainEnd>>) =
         dep_prims.into_iter().unzip();
     DependencyLayers {
         plain: dep_prims,
-        plain_to_milestone,
+        plain_barless_end,
         links: bundle_links(links),
         labels,
     }
