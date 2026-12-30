@@ -105,6 +105,7 @@ pub fn build_display_list_with_rows(
         view_days,
         days_right,
         row_window,
+        rows,
     };
     // A highlighted task the chart does not show highlights nothing: one the
     // tasks do not have, and one the rows leave out. Read off the rows as laid
@@ -625,6 +626,7 @@ pub fn build_display_list_with_rows(
         plain: dep_prims,
         plain_barless_end,
         links: link_prims,
+        link_heads,
         labels: link_labels,
     } = dependency_layers(
         &link_ctx,
@@ -640,10 +642,12 @@ pub fn build_display_list_with_rows(
     // 3.4): the plain edges are drawn over the bars and the styled ones under
     // them, so with an opaque styled edge to draw over, the faint plain edges
     // move to the front of the styled edges' layer. An edge into a task
-    // without a bar (a milestone's diamond, a `point` row's dot) would have
-    // its head hidden under the mark there; its line moves all the same, and
-    // its head (the last short run and the arrow) stays over the bars, first
-    // in that layer, so every opaque edge drawn there comes after it.
+    // without a bar (a milestone's diamond, a `point` row's dot), plain or
+    // styled, would have its head hidden under the mark there: its line goes
+    // where the edge goes, and its head (the last short run and the arrow) is
+    // drawn over the bars. There the faint heads come first, then the opaque
+    // heads, then the opaque plain edges, so nothing faint is drawn over
+    // anything opaque.
     let mut faint_plain = Vec::new();
     let mut faint_heads = Vec::new();
     let mut kept = Vec::new();
@@ -667,7 +671,15 @@ pub fn build_display_list_with_rows(
             _ => faint_plain.push(prim),
         }
     }
-    let dep_prims: Vec<Primitive> = faint_heads.into_iter().chain(kept).collect();
+    let (faint_link_heads, opaque_link_heads): (Vec<Primitive>, Vec<Primitive>) = link_heads
+        .into_iter()
+        .partition(|p| matches!(p, Primitive::Path(path) if path.semantic.is_faint_edge()));
+    let dep_prims: Vec<Primitive> = faint_heads
+        .into_iter()
+        .chain(faint_link_heads)
+        .chain(opaque_link_heads)
+        .chain(kept)
+        .collect();
     let link_prims: Vec<Primitive> = faint_plain.into_iter().chain(link_prims).collect();
     layers.push(Layer {
         kind: LayerKind::Dependencies,
@@ -1143,6 +1155,7 @@ fn dep_notes_right_edge(
             view_days,
             days_right: axis.x(total_days as f64),
             row_window: None,
+            rows,
         };
         deps.iter()
             .filter(|d| d.is_styled())
@@ -1171,6 +1184,9 @@ struct DependencyLayers {
     /// `None` for an edge into a bar.
     plain_barless_end: Vec<Option<PlainEnd>>,
     links: Vec<Primitive>,
+    /// The heads of the styled edges into tasks without a bar, cut off their
+    /// lines (`bundle_links`), faint ones first.
+    link_heads: Vec<Primitive>,
     labels: Vec<Primitive>,
 }
 
@@ -1248,6 +1264,7 @@ fn dependency_layers(
         view_days,
         days_right,
         row_window,
+        ..
     } = *ctx;
     let label_w = axis.label_w;
     let mut dep_prims = Vec::new();
@@ -1385,10 +1402,12 @@ fn dependency_layers(
         .sort_by_key(|(p, _)| !matches!(p, Primitive::Path(path) if path.semantic.is_faint_edge()));
     let (dep_prims, plain_barless_end): (Vec<Primitive>, Vec<Option<PlainEnd>>) =
         dep_prims.into_iter().unzip();
+    let (link_lines, link_heads) = bundle_links(links);
     DependencyLayers {
         plain: dep_prims,
         plain_barless_end,
-        links: bundle_links(links),
+        links: link_lines,
+        link_heads,
         labels,
     }
 }
@@ -1435,6 +1454,9 @@ struct LinkBranch {
     /// trunk moves left inside the bar, a point's right inside its day.
     min_x: f64,
     max_x: f64,
+    /// Whether the blocked task has no bar, so the branch's head is drawn
+    /// over the bars (docs/design/dep-routing.md, 3.4).
+    barless: bool,
 }
 
 /// What every styled edge reads off the chart.
@@ -1447,16 +1469,21 @@ struct LinkContext<'a> {
     view_days: Option<i64>,
     days_right: f64,
     row_window: Option<(usize, usize)>,
+    /// The rows as given, to read a row's shape (a `point` row has no bar).
+    rows: Option<&'a [GanttRow]>,
 }
 
 /// An end of a styled edge, as the chart draws it.
 enum LinkEnd {
     /// A task's bar: its slot, its left and right, and the top of the bar.
+    /// `barless` for a task drawn without a bar (a milestone's diamond, a
+    /// `point` row's dot), whose mark is drawn over the edge's head.
     Bar {
         slot: usize,
         left: f64,
         right: f64,
         top: f64,
+        barless: bool,
     },
     /// A point on a row: a stand-in for a task in a collapsed group.
     Point {
@@ -1533,11 +1560,15 @@ fn link_end(
                 ctx.axis.x(shown.end)
             };
             let top = ctx.plan.bar_top(&ctx.plan.slots[slot]);
+            let barless = is_zero_duration(task)
+                || task_row_of(ctx.rows, &ctx.plan.slots[slot])
+                    .is_some_and(|row| row.shape == BarShape::Point);
             Some(LinkEnd::Bar {
                 slot,
                 left,
                 right,
                 top,
+                barless,
             })
         }
     }
@@ -1693,6 +1724,7 @@ fn styled_link(
                 LinkEnd::Edge { .. } => None,
             };
             let (trunk_from, min_x, max_x) = trunk_from_and_range(&from)?;
+            let barless = matches!(to, LinkEnd::Bar { barless: true, .. });
             let points = if ex - DEP_EXIT_INSET_PX >= sx {
                 // A branch straight in keeps its trunk short of the blocked
                 // bar's head; a branch round the border turns back anyway.
@@ -1706,6 +1738,7 @@ fn styled_link(
                     turn: None,
                     min_x,
                     max_x,
+                    barless,
                 });
                 vec![(sx, sy), (sx, ey), (ex, ey)]
             } else {
@@ -1725,6 +1758,7 @@ fn styled_link(
                     turn: Some((border, back)),
                     min_x,
                     max_x,
+                    barless,
                 });
                 vec![(sx, sy), (sx, border), (back, border), (back, ey), (ex, ey)]
             };
@@ -1843,7 +1877,11 @@ impl Emphasis {
 /// The trunks are placed from every edge, in the row window or not, so a
 /// trunk keeps its x as the chart scrolls; then only the edges in the window
 /// are drawn, a bundle with its trunk and the branches in the window.
-fn bundle_links(links: Vec<StyledLink>) -> Vec<Primitive> {
+///
+/// A branch into a task without a bar is split (docs/design/dep-routing.md,
+/// 3.4): its line stays with the rest, under the bars, and its head (the last
+/// short run and the arrow) comes back second, to be drawn over the bars.
+fn bundle_links(links: Vec<StyledLink>) -> (Vec<Primitive>, Vec<Primitive>) {
     struct Bundle {
         key: (TrunkFrom, bool, ColorId, PathSemantic, u64),
         stroke: ColorId,
@@ -1963,17 +2001,31 @@ fn bundle_links(links: Vec<StyledLink>) -> Vec<Primitive> {
     }
 
     let mut out = singles;
+    let mut heads: Vec<(usize, Primitive)> = Vec::new();
     for bundle in bundles {
         let moved = bundle.x != bundle.branches[0].0.x;
         let at = bundle.at;
+        let styled_path = |d: String| {
+            Primitive::Path(PathPrim {
+                d,
+                stroke: bundle.stroke,
+                stroke_width: bundle.width,
+                semantic: bundle.semantic,
+            })
+        };
         if bundle.branches.len() == 1 && !moved {
-            out.extend(
-                bundle
-                    .branches
-                    .into_iter()
-                    .filter(|(_, _, visible)| *visible)
-                    .map(|(_, path, _)| (at, path)),
-            );
+            let (b, path, visible) = &bundle.branches[0];
+            if !*visible {
+                continue;
+            }
+            if b.barless {
+                // The route drawn on its own, split at its head.
+                let (line, head) = split_route(&branch_points(b.x, b));
+                out.push((at, styled_path(line)));
+                heads.push((at, styled_path(head)));
+            } else {
+                out.push((at, path.clone()));
+            }
             continue;
         }
         let shown: Vec<LinkBranch> = bundle
@@ -1986,40 +2038,36 @@ fn bundle_links(links: Vec<StyledLink>) -> Vec<Primitive> {
             continue;
         }
         let x = bundle.x;
-        let d = if shown.len() == 1 {
+        let (d, branch_heads) = if shown.len() == 1 {
             let b = shown[0];
-            match b.turn {
-                None => link_d(&[(x, b.y), (x, b.ey), (b.ex, b.ey)], true),
-                Some((border, back)) => link_d(
-                    &[
-                        (x, b.y),
-                        (x, border),
-                        (back, border),
-                        (back, b.ey),
-                        (b.ex, b.ey),
-                    ],
-                    true,
-                ),
+            let points = branch_points(x, &b);
+            if b.barless {
+                let (line, head) = split_route(&points);
+                (line, vec![head])
+            } else {
+                (link_d(&points, true), Vec::new())
             }
         } else {
             trunk_d(x, &shown)
         };
-        out.push((
-            at,
-            Primitive::Path(PathPrim {
-                d,
-                stroke: bundle.stroke,
-                stroke_width: bundle.width,
-                semantic: bundle.semantic,
-            }),
-        ));
+        out.push((at, styled_path(d)));
+        if !branch_heads.is_empty() {
+            heads.push((at, styled_path(branch_heads.join(" "))));
+        }
     }
     // Faint paths under the rest; otherwise the order the edges came in.
-    out.sort_by_key(|(at, p)| {
-        let faint = matches!(p, Primitive::Path(path) if path.semantic.is_faint_edge());
-        (!faint, *at)
-    });
-    out.into_iter().map(|(_, p)| p).collect()
+    let order = |list: &mut Vec<(usize, Primitive)>| {
+        list.sort_by_key(|(at, p)| {
+            let faint = matches!(p, Primitive::Path(path) if path.semantic.is_faint_edge());
+            (!faint, *at)
+        });
+    };
+    order(&mut out);
+    order(&mut heads);
+    (
+        out.into_iter().map(|(_, p)| p).collect(),
+        heads.into_iter().map(|(_, p)| p).collect(),
+    )
 }
 
 impl LinkBranch {
@@ -2037,7 +2085,7 @@ impl LinkBranch {
 /// furthest row, a rounded turn into each row, and an arrow head at each
 /// blocked bar. A branch round its row's border turns off the trunk at the
 /// border, runs back left along it, and turns into the bar's head.
-fn trunk_d(x: f64, branches: &[LinkBranch]) -> String {
+fn trunk_d(x: f64, branches: &[LinkBranch]) -> (String, Vec<String>) {
     let y = branches[0].y;
     let corner = |b: &LinkBranch| {
         DEP_CORNER_PX
@@ -2061,11 +2109,24 @@ fn trunk_d(x: f64, branches: &[LinkBranch]) -> String {
         Some((border, _)) => border - dir * (2.0 * DEP_CORNER_PX).min((border - y).abs()),
     };
     let mut d = format!("M {x} {y} L {x} {}", leave(far));
+    // The heads of the branches into tasks without a bar, drawn over the bars
+    let mut heads = Vec::new();
     for b in branches {
         let (ey, ex) = (b.ey, b.ex);
         match b.turn {
             None => {
                 let r = corner(b);
+                if b.barless {
+                    // The branch's last run starts after its turn, at `x + r`.
+                    let cut_x = (ex - ARROW_HEAD).max(x + r);
+                    d.push_str(&format!(
+                        " M {x} {} Q {x} {ey} {} {ey} L {cut_x} {ey}",
+                        ey - dir * r,
+                        x + r,
+                    ));
+                    heads.push(head_d(cut_x, ex, ey));
+                    continue;
+                }
                 d.push_str(&format!(
                     " M {x} {} Q {x} {ey} {} {ey} L {ex} {ey}",
                     ey - dir * r,
@@ -2073,13 +2134,21 @@ fn trunk_d(x: f64, branches: &[LinkBranch]) -> String {
                 ));
             }
             Some((border, back)) => {
-                let route = rounded_path(&[
+                let points = [
                     (x, leave(b)),
                     (x, border),
                     (back, border),
                     (back, ey),
                     (ex, ey),
-                ]);
+                ];
+                if b.barless {
+                    let (line, head) = split_route(&points);
+                    d.push(' ');
+                    d.push_str(&line);
+                    heads.push(head);
+                    continue;
+                }
+                let route = rounded_path(&points);
                 d.push(' ');
                 d.push_str(&route);
             }
@@ -2092,7 +2161,62 @@ fn trunk_d(x: f64, branches: &[LinkBranch]) -> String {
             ey + ARROW_HEAD,
         ));
     }
-    d
+    (d, heads)
+}
+
+/// A route into a task without a bar, split in two (docs/design/dep-routing.md,
+/// 3.4): the line up to `cut_x`, and the head (the last short run from
+/// `cut_x` to the tip, and the arrow). The route's last leg runs right into
+/// the tip. The line keeps every corner as `rounded_path` draws the whole
+/// route, and the two meet end to end at `(cut_x, ty)`, so nothing is drawn
+/// twice.
+fn split_route(points: &[(f64, f64)]) -> (String, String) {
+    let n = points.len();
+    let (tx, ty) = points[n - 1];
+    // The last run starts where the last corner ends.
+    let run_x = if n >= 3 {
+        let (px, py) = points[n - 2];
+        let (qx, qy) = points[n - 3];
+        let len_in = (px - qx).abs() + (py - qy).abs();
+        let len_out = (tx - px).abs() + (ty - py).abs();
+        px + sign(tx - px) * DEP_CORNER_PX.min(len_in / 2.0).min(len_out / 2.0)
+    } else {
+        points[0].0
+    };
+    let cut_x = (tx - ARROW_HEAD).max(run_x);
+    let whole = rounded_path(points);
+    let tail = format!(" L {tx} {ty}");
+    let line = format!(
+        "{} L {cut_x} {ty}",
+        whole.strip_suffix(&tail).unwrap_or(&whole)
+    );
+    (line, head_d(cut_x, tx, ty))
+}
+
+/// The head of a route into a task without a bar: the last run from `cut_x`
+/// to the tip `(tx, ty)`, and the arrow pointing right.
+fn head_d(cut_x: f64, tx: f64, ty: f64) -> String {
+    format!(
+        "M {cut_x} {ty} L {tx} {ty} M {} {} L {tx} {ty} L {} {}",
+        tx - ARROW_HEAD,
+        ty - ARROW_HEAD,
+        tx - ARROW_HEAD,
+        ty + ARROW_HEAD,
+    )
+}
+
+/// The points of a branch's route from a trunk at `x`.
+fn branch_points(x: f64, b: &LinkBranch) -> Vec<(f64, f64)> {
+    match b.turn {
+        None => vec![(x, b.y), (x, b.ey), (b.ex, b.ey)],
+        Some((border, back)) => vec![
+            (x, b.y),
+            (x, border),
+            (back, border),
+            (back, b.ey),
+            (b.ex, b.ey),
+        ],
+    }
 }
 
 /// An orthogonal polyline as a path with its corners rounded by
@@ -3603,5 +3727,39 @@ mod tests {
         let label = &row_label_texts(&list)[0].content;
         assert!(label.starts_with("とても長い"), "{label}");
         assert!(label.ends_with('…'));
+    }
+}
+
+#[cfg(test)]
+mod split_tests {
+    //! (4) 最後のまっすぐな区間が矢じりの長さ（4px）より短い時、切る所はその区間の始まりに留まる
+    //! （docs/design/dep-routing.md、3.4）。
+
+    use super::*;
+
+    #[test]
+    fn a_short_last_run_is_cut_at_its_start() {
+        // A corner of 3px (half the 6px last leg) leaves a last run from x 3
+        // to the tip at 6: 3px, shorter than the arrow.
+        let (line, head) = split_route(&[(0.0, 0.0), (0.0, 10.0), (6.0, 10.0)]);
+        assert!(line.ends_with(" L 3 10"), "{line}");
+        assert!(head.starts_with("M 3 10 L 6 10 "), "{head}");
+        // A long last run is cut an arrow back from the tip.
+        let (line, head) = split_route(&[(0.0, 0.0), (0.0, 10.0), (40.0, 10.0)]);
+        assert!(line.ends_with(" L 36 10"), "{line}");
+        assert!(head.starts_with("M 36 10 L 40 10 "), "{head}");
+    }
+
+    #[test]
+    fn a_plain_edge_s_short_last_run_is_cut_at_its_start() {
+        let end = PlainEnd {
+            prefix: "M 0 0".to_string(),
+            run_x: 5.0,
+            end_x: 7.0,
+            end_y: 10.0,
+        };
+        assert_eq!(end.cut_x(), 5.0);
+        assert!(end.line_d().ends_with(" L 5 10"));
+        assert!(end.head_d().starts_with("M 5 10 L 7 10 "));
     }
 }
