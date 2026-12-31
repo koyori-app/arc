@@ -90,7 +90,7 @@ fn collect_native_ops(prim: &Primitive, palette: &Palette, ops: &mut Vec<NativeD
                 dash: l.stroke_dash.clone(),
             });
         }
-        Primitive::Path(p) if p.semantic.stroke_alpha().is_some() => {
+        Primitive::Path(p) | Primitive::FlatPath(p) if p.semantic.stroke_alpha().is_some() => {
             ops.push(NativeDrawOp::StrokePathAlpha {
                 d: p.d.clone(),
                 color_id: color_id_tag(p.stroke),
@@ -100,7 +100,7 @@ fn collect_native_ops(prim: &Primitive, palette: &Palette, ops: &mut Vec<NativeD
                     .then(|| DEP_DELAYED_DASH.to_string()),
             });
         }
-        Primitive::Path(p) => {
+        Primitive::Path(p) | Primitive::FlatPath(p) => {
             ops.push(NativeDrawOp::StrokePath {
                 d: p.d.clone(),
                 color_id: color_id_tag(p.stroke),

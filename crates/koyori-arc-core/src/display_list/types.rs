@@ -768,6 +768,23 @@ pub enum Primitive {
     Polygon(PolygonPrim),
     Text(TextPrim),
     Group(GroupPrim),
+    /// A `Path` drawn with flat ends (SVG `stroke-linecap="butt"`), where a
+    /// `Path`'s are round. An edge into a task without a bar is drawn as its
+    /// line and its head, which meet end to end (docs/design/dep-routing.md,
+    /// 3.4): with flat ends, nothing of either part reaches past the seam, so
+    /// no point of a faint edge is painted twice. Added last, so the variants
+    /// before it keep their place in every serialised form.
+    FlatPath(PathPrim),
+}
+
+impl Primitive {
+    /// The path of a `Path` or a `FlatPath`.
+    pub fn as_path(&self) -> Option<&PathPrim> {
+        match self {
+            Primitive::Path(p) | Primitive::FlatPath(p) => Some(p),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

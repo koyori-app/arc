@@ -46,7 +46,9 @@ fn link_paths(list: &DisplayList) -> Vec<(String, PathSemantic, f64)> {
         .filter(|l| matches!(l.kind, LayerKind::DependencyLinks | LayerKind::Dependencies))
         .flat_map(|l| l.primitives.iter())
         .filter_map(|p| match p {
-            Primitive::Path(p) => Some((p.d.clone(), p.semantic, p.stroke_width)),
+            Primitive::Path(p) | Primitive::FlatPath(p) => {
+                Some((p.d.clone(), p.semantic, p.stroke_width))
+            }
             _ => None,
         })
         .collect()

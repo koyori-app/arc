@@ -26,7 +26,7 @@ fn edge_paths(list: &DisplayList) -> Vec<(String, PathSemantic)> {
         .filter(|l| matches!(l.kind, LayerKind::DependencyLinks | LayerKind::Dependencies))
         .flat_map(|l| l.primitives.iter())
         .filter_map(|p| match p {
-            Primitive::Path(p) => Some((p.d.clone(), p.semantic)),
+            Primitive::Path(p) | Primitive::FlatPath(p) => Some((p.d.clone(), p.semantic)),
             _ => None,
         })
         .collect()

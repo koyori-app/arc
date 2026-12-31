@@ -22,7 +22,9 @@ fn edge_layers(list: &DisplayList) -> Vec<(LayerKind, PathSemantic, String)> {
         .filter(|l| matches!(l.kind, LayerKind::DependencyLinks | LayerKind::Dependencies))
         .flat_map(|l| {
             l.primitives.iter().filter_map(move |p| match p {
-                Primitive::Path(p) => Some((l.kind, p.semantic, p.d.clone())),
+                Primitive::Path(p) | Primitive::FlatPath(p) => {
+                    Some((l.kind, p.semantic, p.d.clone()))
+                }
                 _ => None,
             })
         })

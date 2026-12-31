@@ -93,9 +93,13 @@ fn render_primitive(svg: &mut String, prim: &Primitive, palette: &Palette) {
             push_dash(svg, l.stroke_dash.as_deref());
             svg.push_str("/>");
         }
-        Primitive::Path(p) => {
+        Primitive::Path(p) | Primitive::FlatPath(p) => {
+            let cap = match prim {
+                Primitive::FlatPath(_) => "butt",
+                _ => "round",
+            };
             svg.push_str(&format!(
-                r#"<path d="{d}" fill="none" stroke="{stroke}" stroke-width="{width}" stroke-linecap="round" stroke-linejoin="round""#,
+                r#"<path d="{d}" fill="none" stroke="{stroke}" stroke-width="{width}" stroke-linecap="{cap}" stroke-linejoin="round""#,
                 d = p.d,
                 stroke = palette.resolve(p.stroke),
                 width = p.stroke_width,
