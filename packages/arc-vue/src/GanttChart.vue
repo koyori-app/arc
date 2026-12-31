@@ -83,8 +83,8 @@ const props = defineProps<{
   legend?: 'shown' | 'hidden';
   /**
    * `'hidden'` leaves the title column out: the days start half a bar
-   * (`HIDDEN_LABELS_LEFT_PX`, or half of `barHeight` when it is set) in from
-   * the left edge, and a click hits only the bars and the milestones' diamonds.
+   * (`HIDDEN_LABELS_LEFT_PX`, or half of `barHeight` when it is set, and no
+   * less than `HIDDEN_LABELS_MIN_LEFT_PX`) in from the left edge, and a click hits only the bars and the milestones' diamonds.
    * For a caller that lays the chart beside a list of its own. A string for the
    * same reason as `legend`.
    */

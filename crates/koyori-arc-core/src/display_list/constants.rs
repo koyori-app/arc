@@ -85,7 +85,8 @@ pub const fn chart_height_with(rows: f64, legend: LegendMode) -> f64 {
 
 /// The width of `days` days of `px_per_day` for a chart whose title column is `label_w` wide:
 /// `LABEL_W` with the row labels shown, `HIDDEN_LABELS_LEFT_PX` (half a bar)
-/// with them hidden, or half of `bar_height` when the caller sets one. With
+/// with them hidden, or half of `bar_height` when the caller sets one (no less
+/// than `HIDDEN_LABELS_MIN_LEFT_PX`). With
 /// `LABEL_W` it is `days * PX_PER_DAY + CHART_CHROME_W`, the width the Canvas
 /// guard inverts.
 pub const fn chart_width_with_label(days: f64, label_w: f64, px_per_day: f64) -> f64 {
@@ -120,6 +121,12 @@ pub const DEP_CORNER_PX: f64 = 4.0;
 pub const DEP_DETOUR_PX: f64 = 12.0;
 /// The gap between a styled edge's tip and the bar it points at.
 pub const DEP_TIP_GAP_PX: f64 = 2.0;
+/// The least left margin of a chart without its title column: room for the
+/// head of an edge into a task on the first day (a milestone, a `point` row or
+/// a bar), whose tip stops `DEP_TIP_GAP_PX` short of the day and whose arrow
+/// opens `ARROW_HEAD` back from the tip (`DEP_TIP_GAP_PX + ARROW_HEAD`). Half
+/// a bar of 12 or taller is already as wide.
+pub const HIDDEN_LABELS_MIN_LEFT_PX: f64 = 6.0;
 /// The dash of a `delayed` edge.
 pub const DEP_DELAYED_DASH: &str = "4,3";
 /// The gap between a stand-in end's label and the edge.
@@ -178,3 +185,15 @@ pub const DEP_DIM_OPACITY: f64 = 0.25;
 pub const DEP_MUTED_OPACITY: f64 = 0.7;
 pub const DEP_MUTED_WIDTH_PX: f64 = 1.0;
 pub const DEP_ALERT_WIDTH_PX: f64 = 2.0;
+
+#[cfg(test)]
+mod margin_tests {
+    use super::*;
+
+    #[test]
+    fn the_least_hidden_margin_holds_the_head_of_an_edge_into_the_first_day() {
+        assert_eq!(HIDDEN_LABELS_MIN_LEFT_PX, DEP_TIP_GAP_PX + ARROW_HEAD);
+        // Half a bar of 12 is as wide: from 12 up the margin is half the bar.
+        assert_eq!(12.0 / 2.0, HIDDEN_LABELS_MIN_LEFT_PX);
+    }
+}

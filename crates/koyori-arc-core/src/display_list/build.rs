@@ -3137,9 +3137,11 @@ impl XAxis {
 }
 
 /// How wide the title column is: `LABEL_W` with the row labels shown, and with
-/// them hidden only the room a milestone on the first day needs for the left
-/// half of its diamond: half the bar's height (`HIDDEN_LABELS_LEFT_PX` for the
-/// default bar). Every x the chart draws starts from this.
+/// them hidden only the room a task on the first day needs: the left half of a
+/// milestone's diamond, half the bar's height (`HIDDEN_LABELS_LEFT_PX` for the
+/// default bar), and the head of an edge into the task, which a bar lower than
+/// 12 would cut (`HIDDEN_LABELS_MIN_LEFT_PX`). Every x the chart draws starts
+/// from this.
 ///
 /// With the labels shown the column is `LABEL_W` unless half the bar is wider,
 /// so a first-day diamond of a bar taller than `2 * LABEL_W` is not cut at the
@@ -3148,7 +3150,7 @@ impl XAxis {
 pub(crate) fn label_width(row_labels: LabelMode, bar_h: f64) -> f64 {
     match row_labels {
         LabelMode::Shown => LABEL_W.max(bar_h / 2.0),
-        LabelMode::Hidden => bar_h / 2.0,
+        LabelMode::Hidden => (bar_h / 2.0).max(HIDDEN_LABELS_MIN_LEFT_PX),
     }
 }
 

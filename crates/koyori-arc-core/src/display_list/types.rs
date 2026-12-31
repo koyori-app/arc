@@ -382,7 +382,8 @@ pub struct ChartOptions {
     pub legend: LegendMode,
     /// `Hidden` leaves the title column out: the days start at
     /// x = `HIDDEN_LABELS_LEFT_PX` (half a bar; half of `bar_height` when that
-    /// is set) and the rows have no title text and no hit area left of the bar
+    /// is set, and no less than `HIDDEN_LABELS_MIN_LEFT_PX`, the room for an
+    /// edge's head into a task on the first day) and the rows have no title text and no hit area left of the bar
     /// or the milestone's diamond. See
     /// `docs/design/labels-opt-out.md`.
     pub row_labels: LabelMode,
