@@ -661,12 +661,11 @@ pub fn build_display_list_with_rows(
         }
         match (end, &prim) {
             (Some(end), Primitive::Path(path)) => {
-                // Flat ends, so the seam is painted once
-                faint_plain.push(Primitive::FlatPath(PathPrim {
+                faint_plain.push(cut_path(PathPrim {
                     d: end.line_d(),
                     ..path.clone()
                 }));
-                faint_heads.push(Primitive::FlatPath(PathPrim {
+                faint_heads.push(cut_path(PathPrim {
                     d: end.head_d(),
                     ..path.clone()
                 }));
@@ -1211,7 +1210,8 @@ impl PlainEnd {
     /// Where the line stops and the head starts: an arrow head back from the
     /// tip, or the start of the last run if that is nearer.
     fn cut_x(&self) -> f64 {
-        head_cut(self.run_x, self.end_x)
+        // A plain edge always runs right into its tip
+        head_cut(self.run_x, self.end_x, true)
     }
 
     /// The line without its head, ending where the head starts.
@@ -1675,7 +1675,10 @@ fn styled_link(
                 };
                 labels.extend(link_label(lx, y - GRID_LABEL_FONT_PX, text, anchor, color));
             }
-            (vec![(x0, y), (x1, y)], x1 >= x0)
+            // The head points away from the edge the route comes in from,
+            // wherever the tip falls: a tip at a milestone on the chart's
+            // first day lies left of the left edge, and still points right.
+            (vec![(x0, y), (x1, y)], *edge == DepEdge::Start)
         }
         _ => {
             let (from_slot, to_slot) = (from_slot?, to_slot?);
@@ -1798,14 +1801,13 @@ fn styled_link(
     // An edge outside the row window is not drawn (`bundle_links`), so it is
     // left whole.
     let (path, head) = if barless && in_window {
-        // Flat ends, so the seam is painted once
-        let (line, head) = split_route(&points);
+        let (line, head) = split_route(&points, tip_right);
         (
-            Primitive::FlatPath(PathPrim {
+            cut_path(PathPrim {
                 d: line,
                 ..prim.clone()
             }),
-            Some(Primitive::FlatPath(PathPrim { d: head, ..prim })),
+            Some(cut_path(PathPrim { d: head, ..prim })),
         )
     } else {
         let d = format!(
@@ -2042,11 +2044,15 @@ fn bundle_links(links: Vec<StyledLink>) -> (Vec<Primitive>, Vec<Primitive>) {
                 semantic: bundle.semantic,
             };
             if flat {
-                Primitive::FlatPath(path)
+                cut_path(path)
             } else {
                 Primitive::Path(path)
             }
         };
+        // Whether the bundle has a branch into a task without a bar, read off
+        // every branch, in the row window or not: a path is drawn with the
+        // same ends wherever the chart is scrolled.
+        let cut = bundle.branches.iter().any(|(b, ..)| b.barless);
         if bundle.branches.len() == 1 && !moved {
             // The route drawn on its own, as `styled_link` drew (and split) it
             let (_, path, head, visible) = &bundle.branches[0];
@@ -2070,7 +2076,7 @@ fn bundle_links(links: Vec<StyledLink>) -> (Vec<Primitive>, Vec<Primitive>) {
             let b = shown[0];
             let points = branch_points(x, &b);
             if b.barless {
-                let (line, head) = split_route(&points);
+                let (line, head) = split_route(&points, true);
                 (line, vec![head])
             } else {
                 (link_d(&points, true), Vec::new())
@@ -2078,10 +2084,8 @@ fn bundle_links(links: Vec<StyledLink>) -> (Vec<Primitive>, Vec<Primitive>) {
         } else {
             trunk_d(x, &shown)
         };
-        // A path cut at a head has flat ends, so the seam is painted once
-        let cut = !branch_heads.is_empty();
         out.push((at, styled_path(d, cut)));
-        if cut {
+        if !branch_heads.is_empty() {
             heads.push((at, styled_path(branch_heads.join(" "), true)));
         }
     }
@@ -2150,13 +2154,13 @@ fn trunk_d(x: f64, branches: &[LinkBranch]) -> (String, Vec<String>) {
                 let r = corner(b);
                 if b.barless {
                     // The branch's last run starts after its turn, at `x + r`.
-                    let cut_x = head_cut(x + r, ex);
+                    let cut_x = head_cut(x + r, ex, true);
                     d.push_str(&format!(
                         " M {x} {} Q {x} {ey} {} {ey} L {cut_x} {ey}",
                         ey - dir * r,
                         x + r,
                     ));
-                    heads.push(head_d(cut_x, ex, ey));
+                    heads.push(head_d(cut_x, ex, ey, true));
                     continue;
                 }
                 d.push_str(&format!(
@@ -2174,7 +2178,7 @@ fn trunk_d(x: f64, branches: &[LinkBranch]) -> (String, Vec<String>) {
                     (ex, ey),
                 ];
                 if b.barless {
-                    let (line, head) = split_route(&points);
+                    let (line, head) = split_route(&points, true);
                     d.push(' ');
                     d.push_str(&line);
                     heads.push(head);
@@ -2198,12 +2202,12 @@ fn trunk_d(x: f64, branches: &[LinkBranch]) -> (String, Vec<String>) {
 
 /// A route into a task without a bar, split in two (docs/design/dep-routing.md,
 /// 3.4): the line up to `cut_x`, and the head (the last short run from
-/// `cut_x` to the tip, and the arrow). The route's last leg runs across into
-/// the tip: right, or left for an edge in from the chart's right edge. The
-/// line keeps every corner as `rounded_path` draws the whole route, and the
-/// two meet end to end at `(cut_x, ty)`; drawn with flat ends
-/// (`Primitive::FlatPath`), no point of the seam is painted twice.
-fn split_route(points: &[(f64, f64)]) -> (String, String) {
+/// `cut_x` to the tip, and the arrow). The head points right (`tip_right`), or
+/// left for an edge in from the chart's right edge. The line keeps every
+/// corner as `rounded_path` draws the whole route, and the two meet end to end
+/// at `(cut_x, ty)`; drawn with flat ends (`cut_path`), no point of the seam
+/// is painted twice.
+fn split_route(points: &[(f64, f64)], tip_right: bool) -> (String, String) {
     let n = points.len();
     let (tx, ty) = points[n - 1];
     // The last run starts where the last corner ends; a route of one run, at
@@ -2217,35 +2221,47 @@ fn split_route(points: &[(f64, f64)]) -> (String, String) {
     } else {
         points[0].0
     };
-    let cut_x = head_cut(run_x, tx);
+    let cut_x = head_cut(run_x, tx, tip_right);
     let whole = rounded_path(points);
     let tail = format!(" L {tx} {ty}");
     let line = format!(
         "{} L {cut_x} {ty}",
         whole.strip_suffix(&tail).unwrap_or(&whole)
     );
-    (line, head_d(cut_x, tx, ty))
+    (line, head_d(cut_x, tx, ty, tip_right))
+}
+
+/// The two parts of an edge cut at its head (docs/design/dep-routing.md, 3.4).
+/// A solid edge's are drawn with flat ends, so the seam is painted once. A
+/// dashed edge keeps the round ends every dashed edge has: the ends shape each
+/// dash, so flat ends would draw the dashes of the same edge longer apart.
+fn cut_path(path: PathPrim) -> Primitive {
+    if path.semantic.is_dashed() {
+        Primitive::Path(path)
+    } else {
+        Primitive::FlatPath(path)
+    }
 }
 
 /// Where the line of a route into a task without a bar stops and its head
 /// starts: an arrow head back from the tip `tx`, or the start of the last run
-/// `run_x` if that is nearer. The run goes right into the tip, or left when it
-/// starts right of it.
-fn head_cut(run_x: f64, tx: f64) -> f64 {
-    if tx < run_x {
-        (tx + ARROW_HEAD).min(run_x)
+/// `run_x` if that is nearer, and never past the tip. The head points right
+/// (`tip_right`) or left.
+fn head_cut(run_x: f64, tx: f64, tip_right: bool) -> f64 {
+    if tip_right {
+        (tx - ARROW_HEAD).max(run_x).min(tx)
     } else {
-        (tx - ARROW_HEAD).max(run_x)
+        (tx + ARROW_HEAD).min(run_x).max(tx)
     }
 }
 
 /// The head of a route into a task without a bar: the last run from `cut_x`
-/// to the tip `(tx, ty)`, and the arrow, pointing the way the run goes.
-fn head_d(cut_x: f64, tx: f64, ty: f64) -> String {
-    let back = if cut_x > tx {
-        tx + ARROW_HEAD
-    } else {
+/// to the tip `(tx, ty)`, and the arrow, pointing right (`tip_right`) or left.
+fn head_d(cut_x: f64, tx: f64, ty: f64, tip_right: bool) -> String {
+    let back = if tip_right {
         tx - ARROW_HEAD
+    } else {
+        tx + ARROW_HEAD
     };
     format!(
         "M {cut_x} {ty} L {tx} {ty} M {back} {} L {tx} {ty} L {back} {}",
@@ -3790,11 +3806,11 @@ mod split_tests {
     fn a_short_last_run_is_cut_at_its_start() {
         // A corner of 3px (half the 6px last leg) leaves a last run from x 3
         // to the tip at 6: 3px, shorter than the arrow.
-        let (line, head) = split_route(&[(0.0, 0.0), (0.0, 10.0), (6.0, 10.0)]);
+        let (line, head) = split_route(&[(0.0, 0.0), (0.0, 10.0), (6.0, 10.0)], true);
         assert!(line.ends_with(" L 3 10"), "{line}");
         assert!(head.starts_with("M 3 10 L 6 10 "), "{head}");
         // A long last run is cut an arrow back from the tip.
-        let (line, head) = split_route(&[(0.0, 0.0), (0.0, 10.0), (40.0, 10.0)]);
+        let (line, head) = split_route(&[(0.0, 0.0), (0.0, 10.0), (40.0, 10.0)], true);
         assert!(line.ends_with(" L 36 10"), "{line}");
         assert!(head.starts_with("M 36 10 L 40 10 "), "{head}");
     }
@@ -3815,12 +3831,25 @@ mod split_tests {
     #[test]
     fn a_run_going_left_is_cut_right_of_its_tip() {
         // In from the chart's right edge: one run left into the tip at 10.
-        let (line, head) = split_route(&[(40.0, 5.0), (10.0, 5.0)]);
+        let (line, head) = split_route(&[(40.0, 5.0), (10.0, 5.0)], false);
         assert_eq!(line, "M 40 5 L 14 5");
         assert_eq!(head, "M 14 5 L 10 5 M 14 1 L 10 5 L 14 9");
         // A run shorter than the arrow is cut at its start.
-        let (line, head) = split_route(&[(12.0, 5.0), (10.0, 5.0)]);
+        let (line, head) = split_route(&[(12.0, 5.0), (10.0, 5.0)], false);
         assert_eq!(line, "M 12 5 L 12 5");
         assert!(head.starts_with("M 12 5 L 10 5 M 14 1 "), "{head}");
+    }
+
+    #[test]
+    fn a_head_points_the_way_it_is_given_however_short_its_run() {
+        // In from the left edge to a tip 2 left of it (a milestone on the
+        // chart's first day): the head still points right, and the cut stays
+        // at the tip, not past it.
+        let (line, head) = split_route(&[(120.0, 50.0), (118.0, 50.0)], true);
+        assert_eq!(line, "M 120 50 L 118 50");
+        assert_eq!(head, "M 118 50 L 118 50 M 114 46 L 118 50 L 114 54");
+        // In from the right edge to a tip right of it: points left.
+        let (_, head) = split_route(&[(300.0, 50.0), (302.0, 50.0)], false);
+        assert_eq!(head, "M 302 50 L 302 50 M 306 46 L 302 50 L 306 54");
     }
 }

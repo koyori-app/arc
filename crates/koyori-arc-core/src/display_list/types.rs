@@ -676,6 +676,14 @@ impl PathSemantic {
     pub fn is_faint_edge(self) -> bool {
         self.stroke_alpha().is_some()
     }
+
+    /// Whether a path of this semantic is drawn dashed (`DEP_DELAYED_DASH`).
+    pub fn is_dashed(self) -> bool {
+        matches!(
+            self,
+            PathSemantic::DelayedDependencyArrow | PathSemantic::DimmedDelayedDependencyArrow
+        )
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

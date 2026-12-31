@@ -104,10 +104,7 @@ fn render_primitive(svg: &mut String, prim: &Primitive, palette: &Palette) {
                 stroke = palette.resolve(p.stroke),
                 width = p.stroke_width,
             ));
-            if matches!(
-                p.semantic,
-                PathSemantic::DelayedDependencyArrow | PathSemantic::DimmedDelayedDependencyArrow
-            ) {
+            if p.semantic.is_dashed() {
                 push_dash(svg, Some(DEP_DELAYED_DASH));
             }
             if let Some(alpha) = p.semantic.stroke_alpha() {
