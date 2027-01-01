@@ -1,5 +1,6 @@
 use crate::display_list::constants::{
-    DEFAULT_FONT_SIZE_PX, DEFAULT_FONT_WEIGHT, ROW_COLOR_HALO_PX, ROW_COLOR_REST_OPACITY,
+    DEFAULT_FONT_SIZE_PX, DEFAULT_FONT_WEIGHT, DEP_DELAYED_DASH, ROW_COLOR_HALO_PX,
+    ROW_COLOR_REST_OPACITY,
 };
 use crate::display_list::types::*;
 use crate::display_list::DisplayList;
@@ -89,7 +90,17 @@ fn collect_native_ops(prim: &Primitive, palette: &Palette, ops: &mut Vec<NativeD
                 dash: l.stroke_dash.clone(),
             });
         }
-        Primitive::Path(p) => {
+        Primitive::Path(p) | Primitive::FlatPath(p) if p.semantic.stroke_alpha().is_some() => {
+            ops.push(NativeDrawOp::StrokePathAlpha {
+                d: p.d.clone(),
+                color_id: color_id_tag(p.stroke),
+                width: p.stroke_width,
+                alpha: p.semantic.stroke_alpha().unwrap_or(1.0),
+                dash: (p.semantic == PathSemantic::DimmedDelayedDependencyArrow)
+                    .then(|| DEP_DELAYED_DASH.to_string()),
+            });
+        }
+        Primitive::Path(p) | Primitive::FlatPath(p) => {
             ops.push(NativeDrawOp::StrokePath {
                 d: p.d.clone(),
                 color_id: color_id_tag(p.stroke),
@@ -191,6 +202,7 @@ fn op_color_tags(op: &NativeDrawOp) -> Vec<u16> {
     match op {
         NativeDrawOp::FillRect { color_id, .. }
         | NativeDrawOp::FillRectAlpha { color_id, .. }
+        | NativeDrawOp::StrokePathAlpha { color_id, .. }
         | NativeDrawOp::StrokePath { color_id, .. }
         | NativeDrawOp::StrokePolyline { color_id, .. }
         | NativeDrawOp::FillPolygon { color_id, .. }

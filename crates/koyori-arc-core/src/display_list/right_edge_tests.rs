@@ -79,7 +79,9 @@ pub(super) fn right_edges(list: &DisplayList) -> Vec<(String, f64)> {
             Primitive::Rect(r) => out.push((format!("{:?}", r.semantic), r.x + r.width)),
             Primitive::RoundRect(r) => out.push((format!("{:?}", r.semantic), r.x + r.width)),
             Primitive::Line(l) => out.push((format!("{:?}", l.semantic), l.x1.max(l.x2))),
-            Primitive::Path(p) => out.push((format!("{:?}", p.semantic), path_right(&p.d))),
+            Primitive::Path(p) | Primitive::FlatPath(p) => {
+                out.push((format!("{:?}", p.semantic), path_right(&p.d)))
+            }
             Primitive::Polyline(p) => out.push((
                 format!("{:?}", p.semantic),
                 p.points.iter().map(|q| q.0).fold(f64::MIN, f64::max),

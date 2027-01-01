@@ -89,7 +89,17 @@ fn collect_draw_ops(prim: &Primitive, palette: &Palette, ops: &mut Vec<DrawOp>) 
                 dash: l.stroke_dash.clone(),
             });
         }
-        Primitive::Path(p) => {
+        Primitive::Path(p) | Primitive::FlatPath(p) if p.semantic.stroke_alpha().is_some() => {
+            ops.push(DrawOp::StrokePathAlpha {
+                d: p.d.clone(),
+                color_id: color_id_tag(p.stroke),
+                width: p.stroke_width,
+                alpha: p.semantic.stroke_alpha().unwrap_or(1.0),
+                dash: (p.semantic == PathSemantic::DimmedDelayedDependencyArrow)
+                    .then(|| DEP_DELAYED_DASH.to_string()),
+            });
+        }
+        Primitive::Path(p) | Primitive::FlatPath(p) => {
             if p.semantic == PathSemantic::DelayedDependencyArrow {
                 ops.push(DrawOp::StrokeDashedPath {
                     d: p.d.clone(),

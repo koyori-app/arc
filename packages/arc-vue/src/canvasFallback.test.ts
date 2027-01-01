@@ -129,6 +129,15 @@ describe('skeletonLabelWidthPx', () => {
     expect(skeletonLabelWidthPx('shown', 30)).toBe(RUST_LAYOUT.LABEL_W);
   });
 
+  it('keeps room for an arrow head into the first day under a low bar', () => {
+    // 棒の高さ 12 未満で題を消した図は、最初の日へ入る矢じりのため左に 6 を残す
+    expect(skeletonLabelWidthPx('hidden', 4)).toBe(RUST_LAYOUT.HIDDEN_LABELS_MIN_LEFT_PX);
+    expect(skeletonLabelWidthPx('hidden', 8)).toBe(RUST_LAYOUT.HIDDEN_LABELS_MIN_LEFT_PX);
+    expect(skeletonLabelWidthPx('hidden', 12)).toBe(6);
+    expect(skeletonLabelWidthPx('hidden', 14)).toBe(7);
+    expect(skeletonLabelWidthPx('shown', 4)).toBe(RUST_LAYOUT.LABEL_W);
+  });
+
   it('widens with the titles shown once half the bar is wider than the title column', () => {
     // core の label_width は題を出す図でも LABEL_W と棒の半分の大きい方を取る
     expect(skeletonLabelWidthPx('shown', 300)).toBe(150);

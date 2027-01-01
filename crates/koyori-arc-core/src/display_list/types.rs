@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 pub type Coord = f64;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ColorId {
     BarBg,
     TierLow,
@@ -382,7 +382,8 @@ pub struct ChartOptions {
     pub legend: LegendMode,
     /// `Hidden` leaves the title column out: the days start at
     /// x = `HIDDEN_LABELS_LEFT_PX` (half a bar; half of `bar_height` when that
-    /// is set) and the rows have no title text and no hit area left of the bar
+    /// is set, and no less than `HIDDEN_LABELS_MIN_LEFT_PX`, the room for an
+    /// edge's head into a task on the first day) and the rows have no title text and no hit area left of the bar
     /// or the milestone's diamond. See
     /// `docs/design/labels-opt-out.md`.
     pub row_labels: LabelMode,
@@ -416,6 +417,43 @@ pub struct ChartOptions {
     pub row_color_progress: RowColorProgress,
     /// How a bar a task row gives a colour shows its percent label.
     pub row_color_percent: RowColorPercent,
+    /// The task whose edges are drawn strong, the rest faint. `None`, or an id
+    /// the chart does not have, draws every edge alike. See
+    /// docs/design/dep-routing.md (3.4).
+    pub highlight_task_id: Option<String>,
+    /// How the edges are weighted against each other when no task is
+    /// highlighted. See docs/design/dep-routing.md (3.7).
+    pub dep_emphasis: DepEmphasis,
+    /// Which edges are drawn. See docs/design/dep-routing.md (3.8).
+    pub dep_filter: DepFilter,
+}
+
+/// How the edges are weighted against each other when no task is highlighted
+/// (docs/design/dep-routing.md, 3.7). A highlight weighs over either.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DepEmphasis {
+    /// Every edge at the same weight, as before.
+    #[default]
+    Flat,
+    /// The edges that hold a task up (`delayed`) dark and thick; the other
+    /// open edges faint and thin; done edges as they are.
+    Tiered,
+}
+
+/// Which edges are drawn (docs/design/dep-routing.md, 3.8). The chart's size
+/// and every other layer are the same whichever is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DepFilter {
+    /// Every edge.
+    #[default]
+    All,
+    /// Only the edges in the `delayed` state.
+    Delayed,
+    /// Only the edges of the highlighted task; none when no task the chart has
+    /// is highlighted.
+    Selected,
 }
 
 /// How a bar a task row gives a colour shows its progress. Only rows with a
@@ -602,7 +640,7 @@ pub struct PathPrim {
     pub semantic: PathSemantic,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum PathSemantic {
     DependencyArrow,
     /// The outline of a bar whose task row gives a state.
@@ -611,6 +649,42 @@ pub enum PathSemantic {
     /// (`DEP_DELAYED_DASH`). Added last, so the variants before it keep their
     /// place in every serialised form.
     DelayedDependencyArrow,
+    /// A dependency edge drawn faint at `DEP_DIM_OPACITY` while another task is
+    /// highlighted (docs/design/dep-routing.md, 3.4). Added last with the one
+    /// after it.
+    DimmedDependencyArrow,
+    /// A `DelayedDependencyArrow` drawn faint.
+    DimmedDelayedDependencyArrow,
+    /// An open dependency edge drawn faint at `DEP_MUTED_OPACITY` under the
+    /// tiered weighting (docs/design/dep-routing.md, 3.7). Added last.
+    MutedDependencyArrow,
+}
+
+impl PathSemantic {
+    /// The opacity a backend strokes a path of this semantic at; `None` is
+    /// fully opaque.
+    pub fn stroke_alpha(self) -> Option<f64> {
+        match self {
+            PathSemantic::DimmedDependencyArrow | PathSemantic::DimmedDelayedDependencyArrow => {
+                Some(super::constants::DEP_DIM_OPACITY)
+            }
+            PathSemantic::MutedDependencyArrow => Some(super::constants::DEP_MUTED_OPACITY),
+            _ => None,
+        }
+    }
+
+    /// Whether a path of this semantic is drawn under the other edges.
+    pub fn is_faint_edge(self) -> bool {
+        self.stroke_alpha().is_some()
+    }
+
+    /// Whether a path of this semantic is drawn dashed (`DEP_DELAYED_DASH`).
+    pub fn is_dashed(self) -> bool {
+        matches!(
+            self,
+            PathSemantic::DelayedDependencyArrow | PathSemantic::DimmedDelayedDependencyArrow
+        )
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -703,6 +777,23 @@ pub enum Primitive {
     Polygon(PolygonPrim),
     Text(TextPrim),
     Group(GroupPrim),
+    /// A `Path` drawn with flat ends (SVG `stroke-linecap="butt"`), where a
+    /// `Path`'s are round. An edge into a task without a bar is drawn as its
+    /// line and its head, which meet end to end (docs/design/dep-routing.md,
+    /// 3.4): with flat ends, nothing of either part reaches past the seam, so
+    /// no point of a faint edge is painted twice. Added last, so the variants
+    /// before it keep their place in every serialised form.
+    FlatPath(PathPrim),
+}
+
+impl Primitive {
+    /// The path of a `Path` or a `FlatPath`.
+    pub fn as_path(&self) -> Option<&PathPrim> {
+        match self {
+            Primitive::Path(p) | Primitive::FlatPath(p) => Some(p),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

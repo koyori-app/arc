@@ -103,12 +103,16 @@ export function resolveCanvasFailure(
  * do. It reads the bar the chart draws (`barHeight`, or `BAR_H`) the way the
  * crate's `label_width` does: with the titles shown, the title column
  * `LABEL_W` unless half the bar is wider; with them hidden, half the bar
- * (`HIDDEN_LABELS_LEFT_PX` for the default bar). Half the bar is the room a
- * first-day milestone's diamond needs.
+ * (`HIDDEN_LABELS_LEFT_PX` for the default bar), and no less than
+ * `HIDDEN_LABELS_MIN_LEFT_PX`. Half the bar is the room a first-day
+ * milestone's diamond needs; the least is the room an edge's arrow head into a
+ * task on the first day needs.
  */
 export function skeletonLabelWidthPx(rowLabels?: 'shown' | 'hidden', barHeight?: number): number {
   const halfBar = (barHeight ?? RUST_LAYOUT.BAR_H) / 2;
-  return rowLabels === 'hidden' ? halfBar : Math.max(RUST_LAYOUT.LABEL_W, halfBar);
+  return rowLabels === 'hidden'
+    ? Math.max(halfBar, RUST_LAYOUT.HIDDEN_LABELS_MIN_LEFT_PX)
+    : Math.max(RUST_LAYOUT.LABEL_W, halfBar);
 }
 
 /**

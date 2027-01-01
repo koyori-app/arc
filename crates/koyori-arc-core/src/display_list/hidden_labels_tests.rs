@@ -82,7 +82,7 @@ fn shape_xs(list: &DisplayList) -> Vec<f64> {
             Primitive::Polyline(p) => out.extend(p.points.iter().map(|q| q.0)),
             Primitive::Polygon(p) => out.extend(p.points.iter().map(|q| q.0)),
             Primitive::Group(g) => g.children.iter().for_each(|c| walk(c, out)),
-            Primitive::Path(_) | Primitive::Text(_) => {}
+            Primitive::Path(_) | Primitive::FlatPath(_) | Primitive::Text(_) => {}
         }
     }
     let mut out = Vec::new();

@@ -373,7 +373,7 @@ fn a_repeated_id_resolves_to_its_first_occurrence_for_arrows() {
         .filter(|l| l.kind == LayerKind::Dependencies)
         .flat_map(|l| l.primitives.iter())
         .find_map(|p| match p {
-            Primitive::Path(p) => Some(p.d.clone()),
+            Primitive::Path(p) | Primitive::FlatPath(p) => Some(p.d.clone()),
             _ => None,
         })
         .expect("one dependency arrow");

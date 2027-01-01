@@ -52,6 +52,8 @@ export const EMPTY_SVG_MARKUP =
  *   stand in for real rows and must line up with them.
  * - `HIDDEN_LABELS_LEFT_PX` — the skeleton's left margin with the title column
  *   hidden: the chart keeps half a bar there for a first-day milestone.
+ * - `HIDDEN_LABELS_MIN_LEFT_PX` — the least of that margin, for a bar lower
+ *   than 12: the room for an edge's arrow head into a task on the first day.
  */
 export const RUST_LAYOUT = {
   ROW_H: 40,
@@ -62,6 +64,7 @@ export const RUST_LAYOUT = {
   LABEL_W: 120,
   BAR_H: 20,
   HIDDEN_LABELS_LEFT_PX: 10,
+  HIDDEN_LABELS_MIN_LEFT_PX: 6,
 } as const;
 
 /**

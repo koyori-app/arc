@@ -57,7 +57,7 @@ fn count_primitives(primitives: &[Primitive]) -> usize {
             }
             Primitive::RoundRect(_) => 1,
             Primitive::Line(_) => 1,
-            Primitive::Path(_) => 1,
+            Primitive::Path(_) | Primitive::FlatPath(_) => 1,
             Primitive::Polyline(_) => 1,
             Primitive::Polygon(_) => 1,
             Primitive::Text(TextPrim { .. }) => 1,

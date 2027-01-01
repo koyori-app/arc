@@ -64,6 +64,19 @@ export type RowColorProgress = 'shade' | 'line';
  * not at all. Rows without a colour are drawn as before either way.
  */
 export type RowColorPercent = 'halo' | 'hidden';
+/**
+ * How the dependency edges are weighted against each other while no task is
+ * highlighted: `'flat'` (the default) every edge alike, `'tiered'` the edges
+ * that hold a task up (`delayed`) dark and thick, the other open edges faint
+ * and thin, done edges as they are. A highlight weighs over either.
+ */
+export type DepEmphasis = 'flat' | 'tiered';
+/**
+ * Which dependency edges are drawn: `'all'` (the default), `'delayed'` only
+ * those in the `delayed` state, `'selected'` only the highlighted task's
+ * (none while no task is highlighted). The chart's size stays the same.
+ */
+export type DepFilter = 'all' | 'delayed' | 'selected';
 
 export interface ViewRange {
   from: string;
@@ -92,6 +105,9 @@ export interface ChartOptionsInput {
   progressLine?: ProgressLineMode | null;
   rowColorProgress?: RowColorProgress | null;
   rowColorPercent?: RowColorPercent | null;
+  highlightTaskId?: string | null;
+  depEmphasis?: DepEmphasis | null;
+  depFilter?: DepFilter | null;
 }
 
 /**
@@ -118,6 +134,9 @@ export interface ChartOptions {
   progress_line?: ProgressLineMode;
   row_color_progress?: RowColorProgress;
   row_color_percent?: RowColorPercent;
+  highlight_task_id?: string;
+  dep_emphasis?: DepEmphasis;
+  dep_filter?: DepFilter;
 }
 
 export function buildOptionsJson(input: ChartOptionsInput): string | undefined {
@@ -150,5 +169,8 @@ export function buildOptionsJson(input: ChartOptionsInput): string | undefined {
   if (input.progressLine != null) options.progress_line = input.progressLine;
   if (input.rowColorProgress != null) options.row_color_progress = input.rowColorProgress;
   if (input.rowColorPercent != null) options.row_color_percent = input.rowColorPercent;
+  if (input.highlightTaskId != null) options.highlight_task_id = input.highlightTaskId;
+  if (input.depEmphasis != null) options.dep_emphasis = input.depEmphasis;
+  if (input.depFilter != null) options.dep_filter = input.depFilter;
   return Object.keys(options).length === 0 ? undefined : JSON.stringify(options);
 }

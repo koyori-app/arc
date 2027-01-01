@@ -39,6 +39,9 @@ describe('the skeleton\'s label column, against the real Wasm', () => {
     ['hidden', undefined],
     ['shown', 30],
     ['hidden', 30],
+    ['hidden', 4],
+    ['hidden', 8],
+    ['hidden', 12],
     ['shown', 300],
     ['hidden', 300],
   ] as const)('ends where the chart\'s bars start (titles %s, bar %s)', (rowLabels, barHeight) => {

@@ -319,14 +319,20 @@ fn every_point_of_every_styled_edge_stays_inside_the_chart() {
         {"blocker_task_id":"c","blocked_task_id":"v","blocked_at":{"row":0,"day":"2026-09-20","label":"OPS-4 9/20"}}
     ]"#;
     // view の無い図と、課題の一部だけを映す view の図
-    for options in [
-        r#"{"legend":"hidden","row_labels":"hidden"}"#,
-        r#"{"legend":"hidden","row_labels":"hidden","view":{"from":"2026-11-04","to":"2026-11-10"}}"#,
+    // view の無い図では、`a` から出る二本（`c` への辺と `t` の行の点への辺）が同じ向きへ下りて
+    // 一本の幹を共にする（docs/design/dep-routing.md の 3.6）ので、辺は九本で path は八つ。
+    // view の図では `t` の行の点が図の端の代わりになり、束ねず九つ。
+    for (options, path_count) in [
+        (r#"{"legend":"hidden","row_labels":"hidden"}"#, 8),
+        (
+            r#"{"legend":"hidden","row_labels":"hidden","view":{"from":"2026-11-04","to":"2026-11-10"}}"#,
+            9,
+        ),
     ] {
         let svg = render_svg(TASKS, deps, s(options), s(ROWS));
         let width = svg_width(&svg);
         let paths = svg_paths(&svg);
-        assert_eq!(paths.len(), 9, "{options}");
+        assert_eq!(paths.len(), path_count, "{options}");
         for (_, _, d) in paths {
             for (x, _) in route(&d) {
                 assert!(x >= 0.0 && x <= width, "{options} {width} {d}");

@@ -204,6 +204,42 @@ describe('the row colour choices', () => {
   });
 });
 
+describe('the dependency highlight', () => {
+  it('is written as an option only when given', () => {
+    expect(buildOptionsJson({ highlightTaskId: null })).toBeUndefined();
+    expect(JSON.parse(buildOptionsJson({ highlightTaskId: 't2' })!)).toEqual({
+      highlight_task_id: 't2',
+    });
+  });
+
+  it('strokes a faint edge at its opacity, dashed when asked, and puts both back', () => {
+    const { ctx, calls, state } = recordingContext();
+    const dashes: number[][] = [];
+    (state as Record<string, unknown>).setLineDash = (d: number[]) => dashes.push(d);
+    globalThis.Path2D ??= class {} as unknown as typeof Path2D;
+    replayCommands(
+      ctx,
+      buffer(
+        [
+          {
+            StrokePathAlpha: { d: 'M 0 0 L 1 1', color_id: 5, width: 1.5, alpha: 0.25, dash: '4,3' },
+          },
+          { StrokePath: { d: 'M 0 0 L 1 1', color_id: 5, width: 2.5 } },
+        ],
+        [...standard, ['Dep', '#9ca3af']],
+      ),
+    );
+    const strokes = calls.filter((c) => c.op === 'stroke');
+    expect(strokes.map((c) => [c.strokeStyle, c.globalAlpha, c.lineWidth])).toEqual([
+      ['#9ca3af', 0.25, 1.5],
+      ['#9ca3af', 1, 2.5],
+    ]);
+    expect(dashes[0]).toEqual([4, 3]);
+    expect(dashes.at(-1)).toEqual([]);
+    expect(state.globalAlpha).toBe(1);
+  });
+});
+
 describe('the outline of a coloured milestone on the canvas', () => {
   const diamond: [number, number][] = [
     [10, 2],

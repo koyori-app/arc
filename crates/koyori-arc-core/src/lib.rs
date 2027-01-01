@@ -19,12 +19,12 @@ pub use backend::{
 pub use display_list::constants::{DOM_CAP, HEADER_H, ROW_H};
 pub use display_list::legend::{legend_spec, LegendProgressLine, LegendSpec, LegendTier};
 pub use display_list::types::{
-    BBox, BarAlign, ChartMetadata, ChartOptions, ColorId, Coord, GroupPrim, LabelMode, Layer,
-    LayerKind, LegendMode, LinePrim, LineSemantic, Palette, PathPrim, PathSemantic, PolygonPrim,
-    PolygonSemantic, PolylinePrim, PolylineSemantic, Primitive, ProgressLineMode, ProgressTier,
-    RectPrim, RectSemantic, RoundRectPrim, RoundRectSemantic, RowColorPercent, RowColorProgress,
-    Scale, TaskBBox, TextAnchor, TextBaseline, TextPrim, TextSemantic, ViewRange, Viewport,
-    WeekendDays,
+    BBox, BarAlign, ChartMetadata, ChartOptions, ColorId, Coord, DepEmphasis, DepFilter, GroupPrim,
+    LabelMode, Layer, LayerKind, LegendMode, LinePrim, LineSemantic, Palette, PathPrim,
+    PathSemantic, PolygonPrim, PolygonSemantic, PolylinePrim, PolylineSemantic, Primitive,
+    ProgressLineMode, ProgressTier, RectPrim, RectSemantic, RoundRectPrim, RoundRectSemantic,
+    RowColorPercent, RowColorProgress, Scale, TaskBBox, TextAnchor, TextBaseline, TextPrim,
+    TextSemantic, ViewRange, Viewport, WeekendDays,
 };
 pub use display_list::{
     build_display_list, build_display_list_with_rows, compute_row_window, DisplayList,

@@ -16,6 +16,8 @@ import {
 import { resetCanvasElement } from './canvasLifecycle';
 import {
   buildOptionsJson,
+  type DepEmphasis,
+  type DepFilter,
   type PaletteOverrides,
   type ProgressLineMode,
   type RowColorPercent,
@@ -81,8 +83,8 @@ const props = defineProps<{
   legend?: 'shown' | 'hidden';
   /**
    * `'hidden'` leaves the title column out: the days start half a bar
-   * (`HIDDEN_LABELS_LEFT_PX`, or half of `barHeight` when it is set) in from
-   * the left edge, and a click hits only the bars and the milestones' diamonds.
+   * (`HIDDEN_LABELS_LEFT_PX`, or half of `barHeight` when it is set, and no
+   * less than `HIDDEN_LABELS_MIN_LEFT_PX`) in from the left edge, and a click hits only the bars and the milestones' diamonds.
    * For a caller that lays the chart beside a list of its own. A string for the
    * same reason as `legend`.
    */
@@ -144,6 +146,24 @@ const props = defineProps<{
    * `ColoredBarText` and `ColoredBarHalo`), `'hidden'` not at all.
    */
   rowColorPercent?: RowColorPercent;
+  /**
+   * The task whose dependency edges are drawn strong, the others faint. Left
+   * out, or an id the chart does not have, draws every edge alike. The chart
+   * does not set it itself: pass the task the caller has selected, for
+   * instance from `taskClick`.
+   */
+  highlightTaskId?: string | null;
+  /**
+   * How the dependency edges are weighted while no task is highlighted:
+   * `'flat'` (the default) alike, `'tiered'` the delayed edges dark and thick
+   * and the other open ones faint and thin.
+   */
+  depEmphasis?: DepEmphasis | null;
+  /**
+   * Which dependency edges are drawn: `'all'` (the default), `'delayed'`, or
+   * `'selected'` (the `highlightTaskId` task's only).
+   */
+  depFilter?: DepFilter | null;
   /** Render backend — default `svg` preserves existing DOM projection. */
   backend?: 'svg' | 'canvas';
   /** Override auto-detected device tier (VRT / Storybook should pin this). */
@@ -350,6 +370,9 @@ function chartOptionsJson(scroll: { scroll_y: number; client_height: number } | 
     progressLine: props.progressLine,
     rowColorProgress: props.rowColorProgress,
     rowColorPercent: props.rowColorPercent,
+    highlightTaskId: props.highlightTaskId,
+    depEmphasis: props.depEmphasis,
+    depFilter: props.depFilter,
   });
 }
 
