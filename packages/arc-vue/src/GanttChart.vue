@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue';
+import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick, getCurrentInstance } from 'vue';
 import init, {
   render_svg,
   render_svg_error,
@@ -177,11 +177,51 @@ const props = defineProps<{
    * chart scrolls inside its own area of at most `min(70vh, 600px)`, as before.
    */
   scrollContainer?: HTMLElement | Window | null;
+  /**
+   * The `taskClick` listener, passed as `@task-click` as before: a click on a
+   * task's bar calls it with the task. Only while one listens does a bar show the
+   * pointer cursor.
+   *
+   * `taskClick` is received as a prop and not declared with `defineEmits`: Vue
+   * leaves the listener of a declared event out of deciding whether the chart
+   * updates, so a parent switching `:onTaskClick="on ? handle : undefined"`
+   * would leave the cursor as it was.
+   */
+  onTaskClick?: TaskClickListener | TaskClickListener[];
+  /** The `taskClick` listener given as `@task-click.once`: called for the first click only. */
+  onTaskClickOnce?: TaskClickListener | TaskClickListener[];
 }>();
 
-const emit = defineEmits<{
-  taskClick: [task: GanttTask];
-}>();
+type TaskClickListener = (task: GanttTask) => void;
+
+const instance = getCurrentInstance();
+
+function hasListener(listener: TaskClickListener | TaskClickListener[] | undefined): boolean {
+  return Array.isArray(listener) ? listener.length > 0 : !!listener;
+}
+
+/**
+ * A `.once` listener has been called. Vue's `emit` calls it once per component
+ * and then never again, even if the parent passes it, or another one, again.
+ */
+const onceCalled = ref(false);
+
+/** A bar can be clicked: someone listens to `taskClick`. Only then does a bar show the pointer cursor. */
+const clickable = computed(
+  () => hasListener(props.onTaskClick) || (hasListener(props.onTaskClickOnce) && !onceCalled.value),
+);
+
+/** Calls the `taskClick` listeners through Vue's `emit`, which also keeps `.once` to one call. */
+function emitTaskClick(task: GanttTask) {
+  instance?.emit('taskClick', task);
+  if (hasListener(props.onTaskClickOnce)) onceCalled.value = true;
+}
+/** The canvas path: the pointer is over a task's hit region (the SVG path uses CSS instead). */
+const pointerOverTask = ref(false);
+/** A hover hit test is waiting for the next frame (kept apart from its id, which may be set after it ran). */
+let hoverPending = false;
+let hoverFrameId = 0;
+let hoverPoint: { clientX: number; clientY: number } | null = null;
 
 const ready = ref(false);
 const svg = ref('');
@@ -545,6 +585,8 @@ async function paintCanvas() {
   }
   const result = replayCommands(ctx, buffer);
   hitRegions.value = result.hitRegions;
+  // The bars may have moved from under a pointer that has not moved
+  if (hoverPoint) scheduleHoverCheck();
 }
 
 watch(canvasCommandsJson, () => { void nextTick().then(paintCanvas); }, { immediate: true });
@@ -687,32 +729,90 @@ function onSvgClick(e: MouseEvent) {
   if (!el) return;
   const id = el.getAttribute('data-task-id');
   const task = props.tasks.find((t) => t.id === id);
-  if (task) emit('taskClick', task);
+  if (task) emitTaskClick(task);
 }
 
-function onCanvasClick(e: MouseEvent) {
+/** The task whose hit region is under a point of the canvas given in client coordinates. */
+function canvasTaskIdAt(clientX: number, clientY: number): string | null {
   const canvas = canvasRef.value;
-  if (!canvas) return;
+  if (!canvas) return null;
   // 当たり判定の領域は CSS の座標なので、裏打ちの寸法ではなく CSS の寸法へ戻す。
   const point = cssPointFromClient(
-    e.clientX,
-    e.clientY,
+    clientX,
+    clientY,
     canvas.getBoundingClientRect(),
     canvasCssSize.width,
     canvasCssSize.height,
   );
-  if (!point) return;
-  const taskId = findTaskAtPoint(hitRegions.value, point.x, point.y);
+  if (!point) return null;
+  return findTaskAtPoint(hitRegions.value, point.x, point.y);
+}
+
+function onCanvasClick(e: MouseEvent) {
+  const taskId = canvasTaskIdAt(e.clientX, e.clientY);
   if (!taskId) return;
   const task = props.tasks.find((t) => t.id === taskId);
-  if (task) emit('taskClick', task);
+  if (task) emitTaskClick(task);
 }
+
+function updatePointerOverTask() {
+  hoverPending = false;
+  hoverFrameId = 0;
+  const point = hoverPoint;
+  pointerOverTask.value =
+    !!point && clickable.value && canvasTaskIdAt(point.clientX, point.clientY) !== null;
+}
+
+/**
+ * The canvas has no element per bar to put a cursor on, so the pointer's moves
+ * look up the hit region, at most once a frame, and the canvas's cursor follows.
+ */
+function onCanvasPointerMove(e: PointerEvent) {
+  hoverPoint = { clientX: e.clientX, clientY: e.clientY };
+  scheduleHoverCheck();
+}
+
+/**
+ * Looks up the hit region under the pointer's last point in the next frame, at
+ * most once a frame. Nothing to do while the pointer is outside the chart or no
+ * one listens.
+ */
+function scheduleHoverCheck() {
+  if (!hoverPoint || !clickable.value) {
+    pointerOverTask.value = false;
+    return;
+  }
+  if (hoverPending) return;
+  hoverPending = true;
+  if (typeof requestAnimationFrame === 'function') {
+    const id = requestAnimationFrame(updatePointerOverTask);
+    if (hoverPending) hoverFrameId = id;
+  } else {
+    updatePointerOverTask();
+  }
+}
+
+function onCanvasPointerLeave() {
+  if (hoverPending && hoverFrameId && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(hoverFrameId);
+  }
+  hoverPending = false;
+  hoverFrameId = 0;
+  hoverPoint = null;
+  pointerOverTask.value = false;
+}
+
+onBeforeUnmount(onCanvasPointerLeave);
+watch(clickable, () => {
+  if (hoverPoint) scheduleHoverCheck();
+});
 </script>
 
 <template>
   <div
     ref="rootRef"
     class="koyori-gantt"
+    :class="{ 'koyori-gantt--clickable': clickable }"
     @click="(!useCanvas || canvasFallbackSvg) && onSvgClick($event)"
   >
     <div
@@ -747,9 +847,12 @@ function onCanvasClick(e: MouseEvent) {
         v-if="useCanvas && !canvasFallbackSvg"
         ref="canvasRef"
         class="koyori-gantt-canvas"
+        :class="{ 'koyori-gantt-canvas--over-task': clickable && pointerOverTask }"
         role="img"
         aria-label="Gantt chart"
         @click="onCanvasClick"
+        @pointermove="onCanvasPointerMove"
+        @pointerleave="onCanvasPointerLeave"
       />
       <!-- eslint-disable-next-line vue/no-v-html -->
       <div v-else class="koyori-gantt-svg" v-html="canvasFallbackSvg || svg" />
@@ -788,6 +891,14 @@ function onCanvasClick(e: MouseEvent) {
 }
 .koyori-gantt-svg :deep(svg) {
   display: block;
+}
+/* A bar (a task's group) shows the pointer cursor only while someone listens to
+   `taskClick`; the canvas path sets its cursor from the hit test instead. */
+.koyori-gantt--clickable .koyori-gantt-svg :deep([data-task-id]) {
+  cursor: pointer;
+}
+.koyori-gantt-canvas--over-task {
+  cursor: pointer;
 }
 /* Row metrics come from the crate via v-bind — see skeletonRowH above.
    The gap and the bar's minimum width are the skeleton's own, so they are
