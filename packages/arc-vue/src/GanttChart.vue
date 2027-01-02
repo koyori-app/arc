@@ -468,6 +468,12 @@ const canvasCommandsJson = computed(() => {
  * finds the bar from the point, so a repaint loses nothing.
  */
 let pressing = false;
+/**
+ * The window listeners that see the press end are on. Kept apart from
+ * `pressing`: after a press ends they are off while `pressing` stays on until
+ * the held SVG is drawn, and a new press in that gap must put them back on.
+ */
+let listening = false;
 let heldSvg: string | null = null;
 let releaseTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -484,8 +490,10 @@ watch(svgHtml, (v) => { if (v !== null) showSvg(v); }, { immediate: true });
 
 const pressEndEvents = ['pointerup', 'pointercancel'] as const;
 
-function watchPressEnd(on: boolean) {
-  if (typeof window === 'undefined') return;
+/** Puts the window listeners on or off, only when they are not so already. */
+function listenForPressEnd(on: boolean) {
+  if (listening === on || typeof window === 'undefined') return;
+  listening = on;
   if (on) {
     for (const type of pressEndEvents) window.addEventListener(type, endPress, { capture: true });
     window.addEventListener('pointermove', endPressIfReleased, { capture: true });
@@ -502,8 +510,8 @@ function onPointerDownCapture() {
   if (useCanvas.value && !canvasFallbackSvg.value) return;
   if (releaseTimer !== undefined) clearTimeout(releaseTimer);
   releaseTimer = undefined;
-  if (!pressing) watchPressEnd(true);
   pressing = true;
+  listenForPressEnd(true);
 }
 
 /**
@@ -512,8 +520,8 @@ function onPointerDownCapture() {
  * is drawn in the next one, after the click has reached the bar.
  */
 function endPress() {
-  if (!pressing) return;
-  watchPressEnd(false);
+  if (!listening) return;
+  listenForPressEnd(false);
   if (releaseTimer !== undefined) clearTimeout(releaseTimer);
   releaseTimer = setTimeout(drawHeldSvg, 0);
 }
@@ -533,7 +541,7 @@ function drawHeldSvg() {
 }
 
 onBeforeUnmount(() => {
-  if (pressing) watchPressEnd(false);
+  listenForPressEnd(false);
   if (releaseTimer !== undefined) clearTimeout(releaseTimer);
   releaseTimer = undefined;
   pressing = false;

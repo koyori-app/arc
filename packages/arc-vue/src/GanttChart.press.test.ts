@@ -183,6 +183,67 @@ describe('押している間は SVG を差し替えない（ARC-23）', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  /** window に付いたままの listener の数（付けた数から外した数を引く）を、event の種類ごとに数える。 */
+  function windowListenerBalance() {
+    const add = vi.spyOn(window, 'addEventListener');
+    const remove = vi.spyOn(window, 'removeEventListener');
+    return (type: string) =>
+      add.mock.calls.filter(([t]) => t === type).length -
+      remove.mock.calls.filter(([t]) => t === type).length;
+  }
+
+  it.each([
+    ['pointerup', () => window.dispatchEvent(new PointerEvent('pointerup', { buttons: 0 }))],
+    ['pointercancel', () => window.dispatchEvent(new PointerEvent('pointercancel'))],
+    ['window の blur', () => window.dispatchEvent(new Event('blur'))],
+  ])(
+    '離した直後、描く前に次の押しが来ても、その押しの %s で保留が解けて描き直す',
+    async (_name, end) => {
+      const balance = windowListenerBalance();
+      const { wrapper } = await mountChart();
+      press(bar('t0'));
+      window.dispatchEvent(new PointerEvent('pointerup', { buttons: 0 }));
+      // timer を進めず（描く前に）、すぐに次の押し
+      press(bar('t0'));
+      expect(balance('pointerup'), '次の押しの終わりを受ける listener が付いていない').toBe(1);
+      await wrapper.setProps({ highlightTaskId: 't1' });
+      await settle();
+      expect(svgRoot().getAttribute('data-highlight')).toBe('');
+
+      end();
+      vi.runAllTimers();
+      await settle();
+      expect(svgRoot().getAttribute('data-highlight'), '保留が解けずに描画が止まった').toBe('t1');
+      expect(balance('pointerup')).toBe(0);
+    },
+  );
+
+  it('離した後、描く前に外しても、window の listener と timer を残さない', async () => {
+    const balance = windowListenerBalance();
+    const { wrapper } = await mountChart();
+    press(bar('t0'));
+    window.dispatchEvent(new PointerEvent('pointerup', { buttons: 0 }));
+    expect(vi.getTimerCount()).toBe(1);
+    wrapper.unmount();
+    expect(vi.getTimerCount()).toBe(0);
+    for (const type of ['pointerup', 'pointercancel', 'pointermove', 'blur']) {
+      expect(balance(type), type).toBe(0);
+    }
+  });
+
+  it('押して離すたびに、window の listener は一組だけ付いて外れる', async () => {
+    const balance = windowListenerBalance();
+    await mountChart();
+    for (let i = 0; i < 3; i++) {
+      press(bar('t0'));
+      press(bar('t1'));
+      expect(balance('pointerup'), `${i} 回目の押しの間`).toBe(1);
+      window.dispatchEvent(new PointerEvent('pointerup', { buttons: 0 }));
+      expect(balance('pointerup'), `${i} 回目を離した後`).toBe(0);
+      vi.runAllTimers();
+    }
+  });
+
   it('canvas の背面は保留しない（押している間も描き直す）', async () => {
     const { wrapper } = await mountChart({ backend: 'canvas' });
     const canvas = wrapper.find('canvas').element;
