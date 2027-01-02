@@ -467,7 +467,14 @@ const canvasCommandsJson = computed(() => {
  * The latest SVG is drawn once the press ends. The canvas path is not held: it
  * finds the bar from the point, so a repaint loses nothing.
  */
+/** The SVG on screen. Every SVG reaches it through `showSvg`, so a press holds them all alike. */
+const shownSvg = ref('');
+/** The SVG to show: the canvas's fallback SVG while the canvas refuses, the SVG path's otherwise. */
+const svgSource = computed(() => canvasFallbackSvg.value || svg.value);
+
 let pressing = false;
+/** The pointer whose press is held: only its own end ends the press (another finger's does not). */
+let pressPointerId: number | null = null;
 /**
  * The window listeners that see the press end are on. Kept apart from
  * `pressing`: after a press ends they are off while `pressing` stays on until
@@ -482,36 +489,51 @@ function showSvg(markup: string) {
     heldSvg = markup;
     return;
   }
-  svg.value = markup;
+  shownSvg.value = markup;
 }
 
 // null = deferred (viewport pending): keep the last painted SVG, no blanking.
-watch(svgHtml, (v) => { if (v !== null) showSvg(v); }, { immediate: true });
+watch(svgHtml, (v) => { if (v !== null) svg.value = v; }, { immediate: true });
+watch(svgSource, showSvg, { immediate: true });
 
-const pressEndEvents = ['pointerup', 'pointercancel'] as const;
+/** The pressing pointer's own events that end its press (`lostpointercapture` if its up was lost). */
+const pressEndEvents = ['pointerup', 'pointercancel', 'lostpointercapture'] as const;
 
 /** Puts the window listeners on or off, only when they are not so already. */
 function listenForPressEnd(on: boolean) {
   if (listening === on || typeof window === 'undefined') return;
   listening = on;
   if (on) {
-    for (const type of pressEndEvents) window.addEventListener(type, endPress, { capture: true });
+    for (const type of pressEndEvents) window.addEventListener(type, endPressFor, { capture: true });
     window.addEventListener('pointermove', endPressIfReleased, { capture: true });
     window.addEventListener('blur', endPress);
   } else {
-    for (const type of pressEndEvents) window.removeEventListener(type, endPress, { capture: true });
+    for (const type of pressEndEvents) window.removeEventListener(type, endPressFor, { capture: true });
     window.removeEventListener('pointermove', endPressIfReleased, { capture: true });
     window.removeEventListener('blur', endPress);
   }
 }
 
-/** The chart's root, in the capture phase: a press on the SVG starts holding new SVGs. */
-function onPointerDownCapture() {
+/**
+ * The chart's root, in the capture phase: a press on a task's bar starts holding
+ * new SVGs. A press anywhere else (the scroll bar, the chart's empty space) does
+ * not: holding there would only stop the rows from being drawn while scrolling.
+ * While a press is held, another pointer's press leaves it as it is.
+ */
+function onPointerDownCapture(e: PointerEvent) {
   if (useCanvas.value && !canvasFallbackSvg.value) return;
+  if (!(e.target instanceof Element) || !e.target.closest('[data-task-id]')) return;
+  if (listening) return;
   if (releaseTimer !== undefined) clearTimeout(releaseTimer);
   releaseTimer = undefined;
   pressing = true;
+  pressPointerId = e.pointerId;
   listenForPressEnd(true);
+}
+
+/** `pointerup`, `pointercancel` or `lostpointercapture`: ends the press if it is the pressing pointer's. */
+function endPressFor(e: PointerEvent) {
+  if (e.pointerId === pressPointerId) endPress();
 }
 
 /**
@@ -522,26 +544,28 @@ function onPointerDownCapture() {
 function endPress() {
   if (!listening) return;
   listenForPressEnd(false);
+  pressPointerId = null;
   if (releaseTimer !== undefined) clearTimeout(releaseTimer);
   releaseTimer = setTimeout(drawHeldSvg, 0);
 }
 
 /** A `pointerup` the chart did not see (released outside the page): the buttons are up. */
 function endPressIfReleased(e: PointerEvent) {
-  if (e.buttons === 0) endPress();
+  if (e.pointerId === pressPointerId && e.buttons === 0) endPress();
 }
 
 function drawHeldSvg() {
   releaseTimer = undefined;
   pressing = false;
   if (heldSvg !== null) {
-    svg.value = heldSvg;
+    shownSvg.value = heldSvg;
     heldSvg = null;
   }
 }
 
 onBeforeUnmount(() => {
   listenForPressEnd(false);
+  pressPointerId = null;
   if (releaseTimer !== undefined) clearTimeout(releaseTimer);
   releaseTimer = undefined;
   pressing = false;
@@ -631,6 +655,16 @@ async function paintCanvas() {
     return;
   }
 
+  const buffer = parseCommandBuffer(json);
+  if (buffer.error) {
+    // Still refused: draw the fallback again where it is. Bringing the canvas
+    // back first only to refuse again would remove the fallback SVG, and with
+    // it a bar being pressed.
+    resetCanvas(canvasRef.value);
+    renderCanvasFallback({ message: buffer.error, code: buffer.code });
+    return;
+  }
+
   let canvas = canvasRef.value;
   if (!canvas) {
     // A fallback/error replaces the canvas with v-if. Clear it first, then
@@ -639,13 +673,6 @@ async function paintCanvas() {
     await nextTick();
     canvas = canvasRef.value;
     if (!canvas) return;
-  }
-
-  const buffer = parseCommandBuffer(json);
-  if (buffer.error) {
-    resetCanvas(canvas);
-    renderCanvasFallback({ message: buffer.error, code: buffer.code });
-    return;
   }
 
   clearCanvasFailure();
@@ -942,7 +969,7 @@ watch(clickable, () => {
         @pointerleave="onCanvasPointerLeave"
       />
       <!-- eslint-disable-next-line vue/no-v-html -->
-      <div v-else class="koyori-gantt-svg" v-html="canvasFallbackSvg || svg" />
+      <div v-else class="koyori-gantt-svg" v-html="shownSvg" />
     </div>
   </div>
   </div>

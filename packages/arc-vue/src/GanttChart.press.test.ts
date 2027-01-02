@@ -11,11 +11,13 @@ import { EMPTY_SVG_MARKUP } from './wasmContract';
 // 描いた SVG に、描いた時の強調（highlight_task_id）と課題の数を書き込む。
 // 差し替えたかどうかは、棒の要素が同じ物のままかと、書き込んだ値で見る。
 const renderSvgMock = vi.fn((tasksJson: string, _deps: string, optionsJson?: string) => {
-  const highlight = optionsJson ? (JSON.parse(optionsJson).highlight_task_id ?? '') : '';
+  const options = optionsJson ? JSON.parse(optionsJson) : {};
+  const highlight = options.highlight_task_id ?? '';
+  const scrollY = options.scroll_viewport?.scroll_y ?? '';
   const count = (JSON.parse(tasksJson) as unknown[]).length;
-  return `<svg data-highlight="${highlight}" data-count="${count}"><g data-task-id="t0"><rect width="50" height="20"/></g><g data-task-id="t1"><rect width="50" height="20"/></g></svg>`;
+  return `<svg data-highlight="${highlight}" data-scroll="${scrollY}" data-count="${count}"><g data-task-id="t0"><rect width="50" height="20"/></g><g data-task-id="t1"><rect width="50" height="20"/></g></svg>`;
 });
-const renderCanvasMock = vi.fn(() =>
+const drawCanvas = (..._args: unknown[]) =>
   JSON.stringify({
     viewport_width: 300,
     viewport_height: 120,
@@ -25,14 +27,14 @@ const renderCanvasMock = vi.fn(() =>
       'GroupEnd',
     ],
     palette: { colors: [['BarBg', '#d1d5db']] },
-  }),
-);
+  });
+const renderCanvasMock = vi.fn(drawCanvas);
 
 vi.mock('@koyori-app/arc', () => ({
   default: vi.fn(() => Promise.resolve()),
   render_svg: (...args: [string, string, string?]) => renderSvgMock(...args),
   render_svg_error: () => '',
-  render_canvas_commands: () => renderCanvasMock(),
+  render_canvas_commands: (...args: unknown[]) => renderCanvasMock(...args),
   empty_svg_markup: () => EMPTY_SVG_MARKUP,
 }));
 
@@ -99,6 +101,7 @@ describe('押している間は SVG を差し替えない（ARC-23）', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     renderSvgMock.mockClear();
     renderCanvasMock.mockClear();
+    renderCanvasMock.mockImplementation(drawCanvas);
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
       fakeContext as unknown as CanvasRenderingContext2D,
     );
@@ -242,6 +245,117 @@ describe('押している間は SVG を差し替えない（ARC-23）', () => {
       expect(balance('pointerup'), `${i} 回目を離した後`).toBe(0);
       vi.runAllTimers();
     }
+  });
+
+  it('課題の要素でない所（図の空白やスクロールの領域）を押した時は保留しない', async () => {
+    const { wrapper } = await mountChart();
+    for (const target of [svgRoot(), document.querySelector('.koyori-gantt-scroll')!]) {
+      target.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, buttons: 1 }));
+    }
+    await wrapper.setProps({ highlightTaskId: 't1' });
+    await settle();
+    expect(svgRoot().getAttribute('data-highlight'), '押している間と見なして保留した').toBe('t1');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('棒を押している間に別の pointer が押して離しても、押した pointer を離すまで保留し、その click が届く', async () => {
+    const { wrapper, onTaskClick } = await mountChart();
+    const pressed = bar('t0');
+    pressed.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, buttons: 1, pointerId: 1 }));
+    pressed.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, buttons: 1 }));
+    await wrapper.setProps({ highlightTaskId: 't1' });
+    await settle();
+
+    // 別の指が棒と図の外を押して離す（pointerup、pointercancel、ボタンの離れた pointermove）
+    bar('t1').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, buttons: 1, pointerId: 2 }));
+    window.dispatchEvent(new PointerEvent('pointerup', { buttons: 0, pointerId: 2 }));
+    window.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 3 }));
+    window.dispatchEvent(new PointerEvent('pointermove', { buttons: 0, pointerId: 2 }));
+    vi.runAllTimers();
+    await settle();
+    expect(pressed.isConnected, '別の pointer の離れで差し替えた').toBe(true);
+    expect(svgRoot().getAttribute('data-highlight')).toBe('');
+
+    pressed.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, buttons: 0, pointerId: 1 }));
+    await flushPromises();
+    await nextTick();
+    pressed.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    pressed.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(onTaskClick).toHaveBeenCalledTimes(1);
+    expect(onTaskClick).toHaveBeenCalledWith(tasks[0]);
+    vi.runAllTimers();
+    await settle();
+    expect(svgRoot().getAttribute('data-highlight')).toBe('t1');
+  });
+
+  it('押した pointer の lostpointercapture でも保留が解ける（離れが届かなかった時の戻し）', async () => {
+    const { wrapper } = await mountChart();
+    bar('t0').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, buttons: 1, pointerId: 7 }));
+    await wrapper.setProps({ highlightTaskId: 't1' });
+    await settle();
+    window.dispatchEvent(new PointerEvent('lostpointercapture', { pointerId: 8 }));
+    vi.runAllTimers();
+    await settle();
+    expect(svgRoot().getAttribute('data-highlight'), '別の pointer の物で解けた').toBe('');
+    window.dispatchEvent(new PointerEvent('lostpointercapture', { pointerId: 7 }));
+    vi.runAllTimers();
+    await settle();
+    expect(svgRoot().getAttribute('data-highlight')).toBe('t1');
+  });
+
+  /** canvas が容量超過で断る。断りの文は強調ごとに変わる（描く命令が変わったことにする）。 */
+  function refuseCanvas() {
+    renderCanvasMock.mockImplementation((...args: unknown[]) => {
+      const options = JSON.parse((args[2] as string | undefined) ?? '{}');
+      return JSON.stringify({
+        viewport_width: 0,
+        viewport_height: 0,
+        ops: [],
+        palette: { colors: [] },
+        error: `canvas row count exceeds limit (${options.highlight_task_id ?? 'none'})`,
+        code: 'canvas_capacity',
+      });
+    });
+  }
+
+  it('canvas の容量超過で出した SVG も、押したままスクロールで描き直す時は差し替えず、押した棒の click が届く', async () => {
+    refuseCanvas();
+    const { wrapper, onTaskClick } = await mountChart({ backend: 'canvas', deviceTier: 'low' });
+    expect(wrapper.find('canvas').exists(), '容量超過で SVG に替わっていない').toBe(false);
+    const scroller = document.querySelector('.koyori-gantt-scroll') as HTMLElement;
+    const pressed = bar('t0');
+    press(pressed);
+    // 押したまま 5px 送る（スクロールの監視が代わりの SVG を描き直す）
+    scroller.scrollTop = 5;
+    scroller.dispatchEvent(new Event('scroll'));
+    await settle();
+    expect(renderSvgMock.mock.calls.some(([, , o]) => /"scroll_y":5\b/.test(o ?? ''))).toBe(true);
+    expect(pressed.isConnected, '代わりの SVG が押している間に差し替わった').toBe(true);
+
+    await release(pressed);
+    expect(onTaskClick).toHaveBeenCalledTimes(1);
+    vi.runAllTimers();
+    await settle();
+    expect(svgRoot().getAttribute('data-scroll')).toBe('5');
+  });
+
+  it('canvas の容量超過が続く間は、描く命令が変わっても代わりの SVG の場で描き直し、押した棒を外さない', async () => {
+    refuseCanvas();
+    const { wrapper, onTaskClick } = await mountChart({ backend: 'canvas' });
+    expect(wrapper.find('canvas').exists()).toBe(false);
+    const pressed = bar('t0');
+    press(pressed);
+    await wrapper.setProps({ highlightTaskId: 't1' });
+    await settle();
+    expect(renderSvgMock.mock.calls.some(([, , o]) => (o ?? '').includes('"t1"'))).toBe(true);
+    expect(pressed.isConnected, '代わりの SVG の場が canvas に戻り、押した棒が外れた').toBe(true);
+    expect(svgRoot().getAttribute('data-highlight')).toBe('');
+
+    await release(pressed);
+    expect(onTaskClick).toHaveBeenCalledTimes(1);
+    vi.runAllTimers();
+    await settle();
+    expect(svgRoot().getAttribute('data-highlight')).toBe('t1');
   });
 
   it('canvas の背面は保留しない（押している間も描き直す）', async () => {
