@@ -177,11 +177,29 @@ const props = defineProps<{
    * chart scrolls inside its own area of at most `min(70vh, 600px)`, as before.
    */
   scrollContainer?: HTMLElement | Window | null;
+  /**
+   * The `taskClick` listener, passed as `@task-click` as before. It is named
+   * among the props too so the chart knows whether anything listens: a listener
+   * of a declared event is not in `$attrs`, and adding or removing one does not
+   * update the chart. Only while one listens does a bar show the pointer cursor.
+   */
+  onTaskClick?: ((task: GanttTask) => void) | ((task: GanttTask) => void)[];
 }>();
 
 const emit = defineEmits<{
   taskClick: [task: GanttTask];
 }>();
+
+/** A bar can be clicked: someone listens to `taskClick`. Only then does a bar show the pointer cursor. */
+const clickable = computed(() =>
+  Array.isArray(props.onTaskClick) ? props.onTaskClick.length > 0 : !!props.onTaskClick,
+);
+/** The canvas path: the pointer is over a task's hit region (the SVG path uses CSS instead). */
+const pointerOverTask = ref(false);
+/** A hover hit test is waiting for the next frame (kept apart from its id, which may be set after it ran). */
+let hoverPending = false;
+let hoverFrameId = 0;
+let hoverPoint: { clientX: number; clientY: number } | null = null;
 
 const ready = ref(false);
 const svg = ref('');
@@ -690,29 +708,72 @@ function onSvgClick(e: MouseEvent) {
   if (task) emit('taskClick', task);
 }
 
-function onCanvasClick(e: MouseEvent) {
+/** The task whose hit region is under a point of the canvas given in client coordinates. */
+function canvasTaskIdAt(clientX: number, clientY: number): string | null {
   const canvas = canvasRef.value;
-  if (!canvas) return;
+  if (!canvas) return null;
   // 当たり判定の領域は CSS の座標なので、裏打ちの寸法ではなく CSS の寸法へ戻す。
   const point = cssPointFromClient(
-    e.clientX,
-    e.clientY,
+    clientX,
+    clientY,
     canvas.getBoundingClientRect(),
     canvasCssSize.width,
     canvasCssSize.height,
   );
-  if (!point) return;
-  const taskId = findTaskAtPoint(hitRegions.value, point.x, point.y);
+  if (!point) return null;
+  return findTaskAtPoint(hitRegions.value, point.x, point.y);
+}
+
+function onCanvasClick(e: MouseEvent) {
+  const taskId = canvasTaskIdAt(e.clientX, e.clientY);
   if (!taskId) return;
   const task = props.tasks.find((t) => t.id === taskId);
   if (task) emit('taskClick', task);
 }
+
+function updatePointerOverTask() {
+  hoverPending = false;
+  hoverFrameId = 0;
+  const point = hoverPoint;
+  pointerOverTask.value =
+    !!point && clickable.value && canvasTaskIdAt(point.clientX, point.clientY) !== null;
+}
+
+/**
+ * The canvas has no element per bar to put a cursor on, so the pointer's moves
+ * look up the hit region, at most once a frame, and the canvas's cursor follows.
+ */
+function onCanvasPointerMove(e: PointerEvent) {
+  if (!clickable.value) return;
+  hoverPoint = { clientX: e.clientX, clientY: e.clientY };
+  if (hoverPending) return;
+  hoverPending = true;
+  if (typeof requestAnimationFrame === 'function') {
+    const id = requestAnimationFrame(updatePointerOverTask);
+    if (hoverPending) hoverFrameId = id;
+  } else {
+    updatePointerOverTask();
+  }
+}
+
+function onCanvasPointerLeave() {
+  if (hoverPending && hoverFrameId && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(hoverFrameId);
+  }
+  hoverPending = false;
+  hoverFrameId = 0;
+  hoverPoint = null;
+  pointerOverTask.value = false;
+}
+
+onBeforeUnmount(onCanvasPointerLeave);
 </script>
 
 <template>
   <div
     ref="rootRef"
     class="koyori-gantt"
+    :class="{ 'koyori-gantt--clickable': clickable }"
     @click="(!useCanvas || canvasFallbackSvg) && onSvgClick($event)"
   >
     <div
@@ -747,9 +808,12 @@ function onCanvasClick(e: MouseEvent) {
         v-if="useCanvas && !canvasFallbackSvg"
         ref="canvasRef"
         class="koyori-gantt-canvas"
+        :class="{ 'koyori-gantt-canvas--over-task': clickable && pointerOverTask }"
         role="img"
         aria-label="Gantt chart"
         @click="onCanvasClick"
+        @pointermove="onCanvasPointerMove"
+        @pointerleave="onCanvasPointerLeave"
       />
       <!-- eslint-disable-next-line vue/no-v-html -->
       <div v-else class="koyori-gantt-svg" v-html="canvasFallbackSvg || svg" />
@@ -788,6 +852,14 @@ function onCanvasClick(e: MouseEvent) {
 }
 .koyori-gantt-svg :deep(svg) {
   display: block;
+}
+/* A bar (a task's group) shows the pointer cursor only while someone listens to
+   `taskClick`; the canvas path sets its cursor from the hit test instead. */
+.koyori-gantt--clickable .koyori-gantt-svg :deep([data-task-id]) {
+  cursor: pointer;
+}
+.koyori-gantt-canvas--over-task {
+  cursor: pointer;
 }
 /* Row metrics come from the crate via v-bind — see skeletonRowH above.
    The gap and the bar's minimum width are the skeleton's own, so they are
