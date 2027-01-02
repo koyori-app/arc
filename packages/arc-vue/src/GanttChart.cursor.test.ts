@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { defineComponent, h, nextTick, ref } from 'vue';
+import { compile, defineComponent, h, nextTick, ref } from 'vue';
 import { mount, flushPromises } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import GanttChart from './GanttChart.vue';
@@ -15,18 +15,21 @@ import { EMPTY_SVG_MARKUP } from './wasmContract';
 // (10, 10)〜(60, 30) に一つだけ描く buffer を返す（当たり判定の領域はこの棒の矩形）。
 const CSS_WIDTH = 300;
 const CSS_HEIGHT = 120;
-const renderCanvasMock = vi.fn(() =>
-  JSON.stringify({
+/** 課題 t0 の棒を (x, 10) から幅 50・高さ 20 に描く buffer */
+function bufferWithBarAt(x: number) {
+  return JSON.stringify({
     viewport_width: CSS_WIDTH,
     viewport_height: CSS_HEIGHT,
     ops: [
       { GroupStart: { task_id: 't0' } },
-      { FillRect: { x: 10, y: 10, w: 50, h: 20, color_id: 0, radius: 0 } },
+      { FillRect: { x, y: 10, w: 50, h: 20, color_id: 0, radius: 0 } },
       'GroupEnd',
     ],
     palette: { colors: [['BarBg', '#d1d5db']] },
-  }),
-);
+  });
+}
+let barX = 10;
+const renderCanvasMock = vi.fn(() => bufferWithBarAt(barX));
 
 vi.mock('@koyori-app/arc', () => ({
   default: vi.fn(() => Promise.resolve()),
@@ -73,6 +76,7 @@ const sfc = readFileSync(join(here, 'GanttChart.vue'), 'utf8');
 
 describe('棒の上の cursor（ARC-21）', () => {
   beforeEach(() => {
+    barX = 10;
     renderCanvasMock.mockClear();
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
       fakeContext as unknown as CanvasRenderingContext2D,
@@ -194,6 +198,127 @@ describe('棒の上の cursor（ARC-21）', () => {
       await nextTick();
       // 間引いた後は、最後に動いた点（棒の上）で判じる
       expect(canvas.classes()).toContain('koyori-gantt-canvas--over-task');
+    });
+  });
+  /**
+   * 親のテンプレートを Vue のコンパイラで組み、実の子の更新の判定（値だけが変わった
+   * listener を、宣言済みの event なら更新から外す所）を通す。
+   */
+  function compiledParent(template: string, backend: 'svg' | 'canvas') {
+    const enabled = ref(true);
+    const handle = vi.fn();
+    const Parent = defineComponent({
+      components: { GanttChart },
+      setup: () => ({ enabled, handle, tasks, backend }),
+      render: compile(template),
+    });
+    return { Parent, enabled, handle };
+  }
+
+  describe('コンパイル済みの親で listener の値だけを切り替える', () => {
+    it('SVG: :onTaskClick の値を関数と undefined の間で切り替えると、両方向で pointer が追う', async () => {
+      const { Parent, enabled, handle } = compiledParent(
+        '<GanttChart :tasks="tasks" :backend="backend" device-tier="high" :onTaskClick="enabled ? handle : undefined" />',
+        'svg',
+      );
+      const wrapper = mount(Parent, { attachTo: document.body });
+      await settle();
+      const root = () => wrapper.find('.koyori-gantt');
+      expect(root().classes()).toContain('koyori-gantt--clickable');
+
+      enabled.value = false;
+      await settle();
+      expect(root().classes(), '関数から undefined へ').not.toContain('koyori-gantt--clickable');
+      await wrapper.find('[data-task-id="t0"] rect').trigger('click');
+      expect(handle).not.toHaveBeenCalled();
+
+      enabled.value = true;
+      await settle();
+      expect(root().classes(), 'undefined から関数へ').toContain('koyori-gantt--clickable');
+      await wrapper.find('[data-task-id="t0"] rect').trigger('click');
+      expect(handle).toHaveBeenCalledWith(tasks[0]);
+    });
+
+    it('canvas: 棒の上にポインターを置いたまま listener を外すと pointer が外れ、付け直すと戻る', async () => {
+      const { Parent, enabled } = compiledParent(
+        '<GanttChart :tasks="tasks" :backend="backend" device-tier="high" :onTaskClick="enabled ? handle : undefined" />',
+        'canvas',
+      );
+      const wrapper = mount(Parent, { attachTo: document.body });
+      await settle();
+      const canvas = wrapper.find('canvas');
+      await canvas.trigger('pointermove', { clientX: 20, clientY: 20 });
+      expect(canvas.classes()).toContain('koyori-gantt-canvas--over-task');
+
+      enabled.value = false;
+      await settle();
+      expect(canvas.classes()).not.toContain('koyori-gantt-canvas--over-task');
+
+      enabled.value = true;
+      await settle();
+      expect(canvas.classes()).toContain('koyori-gantt-canvas--over-task');
+    });
+
+    it('.once: 最初の click の前は pointer、click が届いた後は既定の cursor に戻り、二度目は届かない', async () => {
+      const { Parent, handle } = compiledParent(
+        '<GanttChart :tasks="tasks" :backend="backend" device-tier="high" @task-click.once="handle" />',
+        'svg',
+      );
+      const wrapper = mount(Parent, { attachTo: document.body });
+      await settle();
+      const root = () => wrapper.find('.koyori-gantt');
+      expect(root().classes(), '最初の click の前').toContain('koyori-gantt--clickable');
+
+      await wrapper.find('[data-task-id="t0"] rect').trigger('click');
+      await settle();
+      expect(handle).toHaveBeenCalledTimes(1);
+      expect(root().classes(), '最初の click の後').not.toContain('koyori-gantt--clickable');
+
+      await wrapper.find('[data-task-id="t0"] rect').trigger('click');
+      expect(handle).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('canvas の再描画', () => {
+    it('再描画で棒がポインターの下から動くと、ポインターが動かなくても cursor が戻る', async () => {
+      const wrapper = await mountChart('canvas', vi.fn());
+      const canvas = wrapper.find('canvas');
+      await canvas.trigger('pointermove', { clientX: 20, clientY: 20 });
+      expect(canvas.classes()).toContain('koyori-gantt-canvas--over-task');
+
+      // 棒を右へ動かして描き直す（課題の配列を替えると、描く命令を組み直す）
+      barX = 200;
+      await wrapper.setProps({ tasks: [...tasks] });
+      await settle();
+      expect(renderCanvasMock.mock.calls.length).toBeGreaterThan(1);
+      expect(canvas.classes()).not.toContain('koyori-gantt-canvas--over-task');
+
+      // 棒が戻ってくれば、また pointer
+      barX = 10;
+      await wrapper.setProps({ tasks: [...tasks] });
+      await settle();
+      expect(canvas.classes()).toContain('koyori-gantt-canvas--over-task');
+    });
+
+    it('ポインターが図の外に出た後は、再描画で棒が元の位置に来ても何も起きない', async () => {
+      const frames: FrameRequestCallback[] = [];
+      vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+        frames.push(cb);
+        cb(0);
+        return frames.length;
+      });
+      barX = 200;
+      const wrapper = await mountChart('canvas', vi.fn());
+      const canvas = wrapper.find('canvas');
+      await canvas.trigger('pointermove', { clientX: 20, clientY: 20 });
+      await canvas.trigger('pointerleave');
+      const framesBefore = frames.length;
+
+      barX = 10;
+      await wrapper.setProps({ tasks: [...tasks] });
+      await settle();
+      expect(canvas.classes()).not.toContain('koyori-gantt-canvas--over-task');
+      expect(frames.length, '図の外では当たり判定を予約しない').toBe(framesBefore);
     });
   });
 });
