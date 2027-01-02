@@ -459,8 +459,86 @@ const canvasCommandsJson = computed(() => {
   );
 });
 
+/**
+ * While a pointer presses the chart, a new SVG waits and the one on screen stays.
+ * The SVG is replaced whole (`v-html`), so replacing it between `mousedown` and
+ * `mouseup` would remove the bar that was pressed and the click would not reach
+ * it, even when only the edges' look changed (`highlightTaskId`, `depEmphasis`).
+ * The latest SVG is drawn once the press ends. The canvas path is not held: it
+ * finds the bar from the point, so a repaint loses nothing.
+ */
+let pressing = false;
+let heldSvg: string | null = null;
+let releaseTimer: ReturnType<typeof setTimeout> | undefined;
+
+function showSvg(markup: string) {
+  if (pressing) {
+    heldSvg = markup;
+    return;
+  }
+  svg.value = markup;
+}
+
 // null = deferred (viewport pending): keep the last painted SVG, no blanking.
-watch(svgHtml, (v) => { if (v !== null) svg.value = v; }, { immediate: true });
+watch(svgHtml, (v) => { if (v !== null) showSvg(v); }, { immediate: true });
+
+const pressEndEvents = ['pointerup', 'pointercancel'] as const;
+
+function watchPressEnd(on: boolean) {
+  if (typeof window === 'undefined') return;
+  if (on) {
+    for (const type of pressEndEvents) window.addEventListener(type, endPress, { capture: true });
+    window.addEventListener('pointermove', endPressIfReleased, { capture: true });
+    window.addEventListener('blur', endPress);
+  } else {
+    for (const type of pressEndEvents) window.removeEventListener(type, endPress, { capture: true });
+    window.removeEventListener('pointermove', endPressIfReleased, { capture: true });
+    window.removeEventListener('blur', endPress);
+  }
+}
+
+/** The chart's root, in the capture phase: a press on the SVG starts holding new SVGs. */
+function onPointerDownCapture() {
+  if (useCanvas.value && !canvasFallbackSvg.value) return;
+  if (releaseTimer !== undefined) clearTimeout(releaseTimer);
+  releaseTimer = undefined;
+  if (!pressing) watchPressEnd(true);
+  pressing = true;
+}
+
+/**
+ * The press ended (`pointerup`, `pointercancel`, or the window lost focus). The
+ * `mouseup` and `click` come after `pointerup` in the same task, so the held SVG
+ * is drawn in the next one, after the click has reached the bar.
+ */
+function endPress() {
+  if (!pressing) return;
+  watchPressEnd(false);
+  if (releaseTimer !== undefined) clearTimeout(releaseTimer);
+  releaseTimer = setTimeout(drawHeldSvg, 0);
+}
+
+/** A `pointerup` the chart did not see (released outside the page): the buttons are up. */
+function endPressIfReleased(e: PointerEvent) {
+  if (e.buttons === 0) endPress();
+}
+
+function drawHeldSvg() {
+  releaseTimer = undefined;
+  pressing = false;
+  if (heldSvg !== null) {
+    svg.value = heldSvg;
+    heldSvg = null;
+  }
+}
+
+onBeforeUnmount(() => {
+  if (pressing) watchPressEnd(false);
+  if (releaseTimer !== undefined) clearTimeout(releaseTimer);
+  releaseTimer = undefined;
+  pressing = false;
+  heldSvg = null;
+});
 
 /**
  * `render_svg` answers a blank chart to both "no tasks" and "input refused".
@@ -813,6 +891,7 @@ watch(clickable, () => {
     ref="rootRef"
     class="koyori-gantt"
     :class="{ 'koyori-gantt--clickable': clickable }"
+    @pointerdown.capture="onPointerDownCapture"
     @click="(!useCanvas || canvasFallbackSvg) && onSvgClick($event)"
   >
     <div
